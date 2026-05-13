@@ -1,10 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} from "recharts";
 import PageStateWrapper from "../components/ui/PageStateWrapper";
 import PageHeader from "../components/ui/PageHeader";
 import StatCard from "../components/ui/StatCard";
 import SectionCard from "../components/ui/SectionCard";
 import { getTagDetails } from "../services/tagDetailsService";
+import { getTrendsData } from "../services/trendsService";
 
 function TagDetailsPage() {
   const { tagId } = useParams();
@@ -12,6 +22,10 @@ function TagDetailsPage() {
   const [selectedTag, setSelectedTag] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
+  const [trendPreview, setTrendPreview] = useState({
+  chartPoints: [],
+  sampleRows: [],
+});
 
   useEffect(() => {
     async function loadTagDetails() {
@@ -30,6 +44,31 @@ function TagDetailsPage() {
 
     loadTagDetails();
   }, [tagId]);
+
+  useEffect(() => {
+  async function loadTrendPreview() {
+    if (!selectedTag?.rawTagName) {
+      setTrendPreview({ chartPoints: [], sampleRows: [] });
+      return;
+    }
+
+    try {
+      const data = await getTrendsData({
+        tagId: selectedTag.rawTagName,
+        timeRange: "last-7d",
+      });
+
+      setTrendPreview({
+        chartPoints: data.chartPoints ?? [],
+        sampleRows: data.sampleRows ?? [],
+      });
+    } catch {
+      setTrendPreview({ chartPoints: [], sampleRows: [] });
+    }
+  }
+
+  loadTrendPreview();
+}, [selectedTag?.rawTagName]);
 
   const isEmpty = !selectedTag;
 
@@ -154,18 +193,51 @@ function TagDetailsPage() {
         </section>
 
         <SectionCard title="Trend Preview" badge="Linked Analysis" className="tag-trend-panel">
-          <div className="trend-chart-placeholder">
-            Open the Trends page and use this tag to inspect the historical chart.
-          </div>
-
-          <div style={{ marginTop: "16px" }}>
-            <Link
-  to={`/trends?tagId=${encodeURIComponent(selectedTag?.metadata?.find((x) => x.label === "Tag Name")?.value ?? "")}`}
-  className="primary-button"
-  style={{ textDecoration: "none", display: "inline-block" }}
->
-  Open Trends
-</Link>
+          <div className="trend-chart-container">
+               {trendPreview.chartPoints.length === 0 ? (
+                <div className="trend-chart-placeholder">
+                  No numeric trend data available for this tag in the last 7 days.
+                </div>
+                
+              ) : (
+                <ResponsiveContainer width="100%" height={320}>
+                  <LineChart data={trendPreview.chartPoints}>
+                    <CartesianGrid stroke="rgba(148, 163, 184, 0.12)" />
+                    <XAxis dataKey="time" stroke="#9fb0c3" />
+                    <YAxis stroke="#9fb0c3" />
+                    <Tooltip
+                      contentStyle={{
+                        background: "#081121",
+                        border: "1px solid rgba(148, 163, 184, 0.15)",
+                        borderRadius: "12px",
+                        color: "#e6edf3",
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="value"
+                      stroke="#3b82f6"
+                      strokeWidth={3}
+                      dot={false}
+                      activeDot={{ r: 4 }}
+                    />
+                    <div style={{ marginTop: "16px" }}>
+                      <Link
+                        to={`/trends?tagId=${encodeURIComponent(selectedTag?.rawTagName ?? "")}&timeRange=last-7d`}
+                        className="primary-button"
+                        style={{
+                          textDecoration: "none",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        Open Trends
+                    </Link>
+                    </div>
+                  </LineChart>
+                </ResponsiveContainer>
+              )}
           </div>
         </SectionCard>
       </div>

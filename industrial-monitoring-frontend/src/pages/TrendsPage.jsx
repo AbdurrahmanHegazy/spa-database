@@ -44,6 +44,7 @@
     const [isLoading, setIsLoading] = useState(true);
     const [isTagsLoading, setIsTagsLoading] = useState(false);
     const [errorMessage, setErrorMessage] = useState("");
+    const [tagSearch, setTagSearch] = useState("");
 
     function formatDateTimeLocal(date) {
       const year = date.getFullYear();
@@ -54,6 +55,46 @@
 
       return `${year}-${month}-${day}T${hours}:${minutes}`;
     }
+
+
+
+    function getPresetDateRange(timeRange) {
+  const now = new Date();
+
+  switch (timeRange) {
+    case "last-24h":
+      return {
+        from: formatDateTimeLocal(new Date(now.getTime() - 24 * 60 * 60 * 1000)),
+        to: formatDateTimeLocal(now),
+      };
+
+    case "last-7d":
+      return {
+        from: formatDateTimeLocal(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)),
+        to: formatDateTimeLocal(now),
+      };
+
+    case "this-week": {
+      const startOfWeek = new Date(now);
+      const dayOfWeek = startOfWeek.getDay(); // Sunday = 0
+      startOfWeek.setDate(startOfWeek.getDate() - dayOfWeek);
+      startOfWeek.setHours(0, 0, 0, 0);
+
+      return {
+        from: formatDateTimeLocal(startOfWeek),
+        to: formatDateTimeLocal(now),
+      };
+    }
+
+    case "last-1h":
+    default:
+      return {
+        from: formatDateTimeLocal(new Date(now.getTime() - 60 * 60 * 1000)),
+        to: formatDateTimeLocal(now),
+      };
+  }
+}
+
 
     function handleFilterChange(field, value) {
       setFilters((prev) => ({
@@ -99,15 +140,28 @@
     }
 
     useEffect(() => {
-      const now = new Date();
-      const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
+  const presetRange = getPresetDateRange(filters.timeRange);
 
-      setFilters((prev) => ({
-        ...prev,
-        from: formatDateTimeLocal(oneHourAgo),
-        to: formatDateTimeLocal(now),
-      }));
-    }, []);
+  setFilters((prev) => ({
+    ...prev,
+    from: presetRange.from,
+    to: presetRange.to,
+  }));
+}, []);
+
+    useEffect(() => {
+  if (filterMode !== "preset") {
+    return;
+  }
+
+  const presetRange = getPresetDateRange(filters.timeRange);
+
+  setFilters((prev) => ({
+    ...prev,
+    from: presetRange.from,
+    to: presetRange.to,
+  }));
+}, [filterMode, filters.timeRange]);
 
     useEffect(() => {
       async function loadEnabledTags() {
@@ -143,6 +197,25 @@
       loadEnabledTags();
     }, []);
 
+
+    const filteredEnabledTags = enabledTags.filter((tag) => {
+  const search = tagSearch.trim().toLowerCase();
+
+  if (!search) {
+    return true;
+  }
+
+  const sectionName = (tag.sectionName ?? "").toLowerCase();
+  const displayName = (tag.displayName ?? "").toLowerCase();
+  const nodeId = (tag.nodeId ?? "").toLowerCase();
+
+  return (
+    sectionName.includes(search) ||
+    displayName.includes(search) ||
+    nodeId.includes(search)
+  );
+});
+
     return (
       <PageStateWrapper
         isLoading={isLoading}
@@ -161,6 +234,14 @@
           />
 
           <FilterPanel title="Trend Filters" badge="Interactive Controls">
+
+            <FilterInput
+              label="Tag Search"
+              value={tagSearch}
+              onChange={(e) => setTagSearch(e.target.value)}
+              placeholder="Search by section, tag name, or node id"
+            />
+
             <FilterSelect
               label="Filter Mode"
               value={filterMode}
@@ -177,11 +258,17 @@
               onChange={(e) => handleFilterChange("selectedTag", e.target.value)}
               disabled={isTagsLoading || enabledTags.length === 0}
               options={[
-                { value: "", label: isTagsLoading ? "Loading enabled tags..." : "Select enabled tag" },
-                ...enabledTags.map((tag) => ({
-                  value: tag.nodeId,
-                  label: `${tag.sectionName} / ${tag.displayName}`,
-                })),
+              {
+                value: "",
+                label: isTagsLoading
+                  ? "Loading enabled tags..."
+                  : filteredEnabledTags.length === 0
+                    ? "No matching enabled tags"
+                    : "Select enabled tag",
+              },                ...filteredEnabledTags.map((tag) => ({
+                    value: tag.nodeId,
+                    label: `${tag.sectionName} / ${tag.displayName}`,
+                  })),
               ]}
             />
 
@@ -191,11 +278,11 @@
               onChange={(e) => handleFilterChange("timeRange", e.target.value)}
               disabled={filterMode !== "preset"}
               options={[
-                { value: "last-15m", label: "Last 15 Minutes" },
-                { value: "last-1h", label: "Last 1 Hour" },
-                { value: "last-6h", label: "Last 6 Hours" },
-                { value: "last-24h", label: "Last 24 Hours" },
-              ]}
+                      { value: "last-1h", label: "Last 1 Hour" },
+                      { value: "last-24h", label: "Last 24 Hours" },
+                      { value: "last-7d", label: "Last 7 Days" },
+                      { value: "this-week", label: "This Week" },
+                    ]}
             />
 
             <FilterInput
@@ -239,7 +326,12 @@
               badge="Live Preview"
               className="trends-chart-panel"
             >
-              <div className="trend-chart-container">
+            <div className="trend-chart-container">
+              {trendsData.chartPoints.length === 0 ? (
+                <div className="panel-placeholder">
+                  No numeric trend data available for the selected tag in this period.
+                </div>
+              ) : (
                 <ResponsiveContainer width="100%" height={320}>
                   <LineChart data={trendsData.chartPoints}>
                     <CartesianGrid stroke="rgba(148, 163, 184, 0.12)" />
@@ -263,7 +355,9 @@
                     />
                   </LineChart>
                 </ResponsiveContainer>
-              </div>
+                     )}
+            </div>
+
             </SectionCard>
 
             <SectionCard
@@ -271,13 +365,19 @@
               badge="Preview"
               className="trends-samples-panel"
             >
-              <div className="sample-values-list">
-                {trendsData.sampleRows.map((row, index) => (
+            <div className="sample-values-list">
+              {trendsData.sampleRows.length === 0 ? (
+                <div className="panel-placeholder">
+                  No sample values available for the selected tag in this period.
+                </div>
+              ) : (
+                trendsData.sampleRows.map((row, index) => (
                   <div key={`${row.time}-${index}`} className="sample-value-row">
                     <span>{row.time}</span>
                     <strong>{row.value}</strong>
                   </div>
-                ))}
+                ))
+              )}
               </div>
             </SectionCard>
           </section>

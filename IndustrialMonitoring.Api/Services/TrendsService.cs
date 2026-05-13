@@ -187,14 +187,22 @@ public class TrendsService : ITrendsService
 
         return (timeRange ?? "last-1h") switch
         {
-            "last-15m" => (nowUtc.AddMinutes(-15), nowUtc, "last-15m"),
-            "last-6h" => (nowUtc.AddHours(-6), nowUtc, "last-6h"),
             "last-24h" => (nowUtc.AddHours(-24), nowUtc, "last-24h"),
+            "last-7d" => (nowUtc.AddDays(-7), nowUtc, "last-7d"),
+            "this-week" => (GetStartOfWeekUtc(nowUtc), nowUtc, "this-week"),
             "custom" => (nowUtc.AddHours(-1), nowUtc, "custom"),
             _ => (nowUtc.AddHours(-1), nowUtc, "last-1h")
         };
     }
 
+    private static DateTime GetStartOfWeekUtc(DateTime nowUtc)
+    {
+        var today = nowUtc.Date;
+        var diff = (int)today.DayOfWeek; // Sunday = 0
+        var startOfWeek = today.AddDays(-diff);
+
+        return DateTime.SpecifyKind(startOfWeek, DateTimeKind.Utc);
+    }
     private class TrendRow
     {
         public string TagName { get; set; } = string.Empty;
