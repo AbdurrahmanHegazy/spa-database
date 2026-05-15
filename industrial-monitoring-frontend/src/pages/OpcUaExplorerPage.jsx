@@ -6,7 +6,7 @@ import {
   getOpcUaSections,
   getOpcUaTagsBySectionId,
   syncDiscoveredSections,
-  syncDiscoveredTagsForSection,
+// syncDiscoveredTagsForSection,
   updateTagEnabledState,
   updateTagsEnabledStateBySection,
 } from "../services/opcUaDiscoveryService";
@@ -26,32 +26,31 @@ function OpcUaExplorerPage() {
   }, []);
 
   useEffect(() => {
-    async function loadTags() {
-      if (!selectedSection) {
-        setTags([]);
-        return;
-      }
-      setTagSearch("");
-
-      try {
-        setIsTagsLoading(true);
-        setErrorMessage("");
-
-        await syncDiscoveredTagsForSection(selectedSection.id);
-
-        const data = await getOpcUaTagsBySectionId(selectedSection.id);
-        setTags(data);
-
-        await loadSections(selectedSection.id);
-      } catch (error) {
-        setErrorMessage(error.message || "Failed to load discovered OPC UA tags.");
-      } finally {
-        setIsTagsLoading(false);
-      }
+  async function loadTags() {
+    if (!selectedSection) {
+      setTags([]);
+      return;
     }
 
-    loadTags();
-  }, [selectedSection?.id]);
+    setTagSearch("");
+
+    try {
+      setIsTagsLoading(true);
+      setErrorMessage("");
+
+      const data = await getOpcUaTagsBySectionId(selectedSection.id);
+      setTags(data);
+
+      await loadSections(selectedSection.id);
+    } catch (error) {
+      setErrorMessage(error.message || "Failed to load discovered OPC UA tags.");
+    } finally {
+      setIsTagsLoading(false);
+    }
+  }
+
+  loadTags();
+}, [selectedSection?.id]);
 
   async function loadSections(keepSelectionId = null) {
     try {
@@ -131,6 +130,7 @@ function OpcUaExplorerPage() {
     }
   }
 
+
   function getSectionStatus(section) {
     const totalTags = section.childCount ?? 0;
     const enabledTags = section.enabledTagsCount ?? 0;
@@ -159,6 +159,8 @@ function OpcUaExplorerPage() {
   const search = tagSearch.trim().toLowerCase();
 
   if (!search) return true;
+
+
 
   return (
     (tag.displayName ?? "").toLowerCase().includes(search) ||

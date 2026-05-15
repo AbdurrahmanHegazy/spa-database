@@ -114,6 +114,7 @@ public class TrendsService : ITrendsService
                 .Select(x => new TrendPointDto
                 {
                     Time = TimeZoneHelper.UtcToRome(x.Timestamp).ToString("HH:mm"),
+                    TimestampUtc = x.Timestamp,
                     Value = x.NumericValue!.Value
                 })
                 .ToList()

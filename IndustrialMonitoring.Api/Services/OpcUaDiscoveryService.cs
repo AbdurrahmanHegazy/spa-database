@@ -150,10 +150,10 @@ public class OpcUaDiscoveryService : IOpcUaDiscoveryService
         string sectionNodeId;
 
         const string readSectionSql = """
-        SELECT display_name, node_id
-        FROM public.opcua_sections
-        WHERE id = @sectionId;
-        """;
+            SELECT display_name, node_id
+            FROM public.opcua_sections
+            WHERE id = @sectionId;
+            """;
 
         await using (var readSectionCmd = new NpgsqlCommand(readSectionSql, connection))
         {
@@ -173,9 +173,32 @@ public class OpcUaDiscoveryService : IOpcUaDiscoveryService
 
         result.SectionName = sectionDisplayName;
 
-        const string readTagsSql = """
-        WITH RECURSIVE node_tree AS
-        (
+        const string readTreeSql = """
+            WITH RECURSIVE node_tree AS
+            (
+                SELECT
+                    id,
+                    parent_node_id,
+                    display_name,
+                    node_id,
+                    node_class,
+                    kind
+                FROM public.opcua_nodes
+                WHERE node_id = @sectionNodeId
+
+                UNION ALL
+
+                SELECT
+                    child.id,
+                    child.parent_node_id,
+                    child.display_name,
+                    child.node_id,
+                    child.node_class,
+                    child.kind
+                FROM public.opcua_nodes child
+                INNER JOIN node_tree parent
+                    ON child.parent_node_id = parent.id
+            )
             SELECT
                 id,
                 parent_node_id,
@@ -183,99 +206,96 @@ public class OpcUaDiscoveryService : IOpcUaDiscoveryService
                 node_id,
                 node_class,
                 kind
-            FROM public.opcua_nodes
-            WHERE node_id = @sectionNodeId
+            FROM node_tree
+            ORDER BY id;
+            """;
 
-            UNION ALL
+        var allNodes = new List<OpcUaNodeFlat>();
 
-            SELECT
-                child.id,
-                child.parent_node_id,
-                child.display_name,
-                child.node_id,
-                child.node_class,
-                child.kind
-            FROM public.opcua_nodes child
-            INNER JOIN node_tree parent
-                ON child.parent_node_id = parent.id
-        )
-        SELECT
-            display_name,
-            node_id,
-            kind
-        FROM node_tree
-        WHERE kind = 'tag_field'
-        ORDER BY display_name;
-        """;
-
-        var discoveredTags = new List<(string DisplayName, string NodeId)>();
-
-        await using (var readTagsCmd = new NpgsqlCommand(readTagsSql, connection))
+        await using (var readTreeCmd = new NpgsqlCommand(readTreeSql, connection))
         {
-            readTagsCmd.Parameters.AddWithValue("sectionNodeId", sectionNodeId);
+            readTreeCmd.Parameters.AddWithValue("sectionNodeId", sectionNodeId);
 
-            await using var reader = await readTagsCmd.ExecuteReaderAsync();
+            await using var reader = await readTreeCmd.ExecuteReaderAsync();
 
             while (await reader.ReadAsync())
             {
-                var displayName = reader.GetString(0);
-                var nodeId = reader.GetString(1);
-                discoveredTags.Add((displayName, nodeId));
+                allNodes.Add(new OpcUaNodeFlat
+                {
+                    Id = reader.GetInt32(0),
+                    ParentNodeId = reader.IsDBNull(1) ? null : reader.GetInt32(1),
+                    DisplayName = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    NodeId = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                    NodeClass = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                    Kind = reader.IsDBNull(5) ? string.Empty : reader.GetString(5)
+                });
             }
         }
 
-        foreach (var tag in discoveredTags)
+        var discoveredSignals = BuildSignalCandidates(sectionDisplayName, allNodes);
+
+        const string deleteOldTagsSql = """
+            DELETE FROM public.opcua_tags
+            WHERE section_id = @sectionId;
+            """;
+
+        await using (var deleteCmd = new NpgsqlCommand(deleteOldTagsSql, connection))
+        {
+            deleteCmd.Parameters.AddWithValue("sectionId", sectionId);
+            await deleteCmd.ExecuteNonQueryAsync();
+        }
+
+        foreach (var signal in discoveredSignals)
         {
             const string upsertSql = """
-            INSERT INTO public.opcua_tags
-            (
-                section_id,
-                tag_name,
-                node_id,
-                display_name,
-                data_type,
-                is_enabled,
-                discovered_at_utc
-            )
-            VALUES
-            (
-                @sectionId,
-                @tagName,
-                @nodeId,
-                @displayName,
-                'Unknown',
-                FALSE,
-                NOW()
-            )
-            ON CONFLICT (section_id, node_id)
-            DO UPDATE SET
-                tag_name = EXCLUDED.tag_name,
-                display_name = EXCLUDED.display_name,
-                discovered_at_utc = NOW()
-            RETURNING id;
-            """;
+                    INSERT INTO public.opcua_tags
+                    (
+                        section_id,
+                        tag_name,
+                        node_id,
+                        display_name,
+                        data_type,
+                        is_enabled,
+                        discovered_at_utc
+                    )
+                    VALUES
+                    (
+                        @sectionId,
+                        @tagName,
+                        @nodeId,
+                        @displayName,
+                        'Unknown',
+                        FALSE,
+                        NOW()
+                    )
+                    ON CONFLICT (section_id, node_id)
+                    DO UPDATE SET
+                        tag_name = EXCLUDED.tag_name,
+                        display_name = EXCLUDED.display_name,
+                        discovered_at_utc = NOW();
+                    """;
 
             await using var upsertCmd = new NpgsqlCommand(upsertSql, connection);
             upsertCmd.Parameters.AddWithValue("sectionId", sectionId);
-            upsertCmd.Parameters.AddWithValue("tagName", tag.DisplayName);
-            upsertCmd.Parameters.AddWithValue("nodeId", tag.NodeId);
-            upsertCmd.Parameters.AddWithValue("displayName", tag.DisplayName);
+            upsertCmd.Parameters.AddWithValue("tagName", signal.TagName);
+            upsertCmd.Parameters.AddWithValue("nodeId", signal.NodeId);
+            upsertCmd.Parameters.AddWithValue("displayName", signal.DisplayName);
 
-            await upsertCmd.ExecuteScalarAsync();
+            await upsertCmd.ExecuteNonQueryAsync();
 
             result.ImportedCount++;
-            result.ImportedTags.Add(tag.DisplayName);
+            result.ImportedTags.Add(signal.DisplayName);
         }
 
         const string updateChildCountSql = """
-        UPDATE public.opcua_sections
-        SET child_count = (
-            SELECT COUNT(*)
-            FROM public.opcua_tags
-            WHERE section_id = @sectionId
-        )
-        WHERE id = @sectionId;
-        """;
+            UPDATE public.opcua_sections
+            SET child_count = (
+                SELECT COUNT(*)
+                FROM public.opcua_tags
+                WHERE section_id = @sectionId
+            )
+            WHERE id = @sectionId;
+            """;
 
         await using (var updateCmd = new NpgsqlCommand(updateChildCountSql, connection))
         {
@@ -284,6 +304,136 @@ public class OpcUaDiscoveryService : IOpcUaDiscoveryService
         }
 
         return result;
+    }
+
+
+    private sealed class OpcUaNodeFlat
+    {
+        public int Id { get; set; }
+        public int? ParentNodeId { get; set; }
+        public string DisplayName { get; set; } = string.Empty;
+        public string NodeId { get; set; } = string.Empty;
+        public string NodeClass { get; set; } = string.Empty;
+        public string Kind { get; set; } = string.Empty;
+    }
+
+    private sealed class DiscoveredSignalCandidate
+    {
+        public string TagName { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string NodeId { get; set; } = string.Empty;
+    }
+
+    private static bool IsTechnicalNodeName(string name)
+    {
+        var normalized = name.Trim().ToLowerInvariant();
+
+        return normalized.Contains("byte")
+            || normalized.Contains("bit")
+            || normalized.StartsWith("db")
+            || normalized.Contains("reserved")
+            || normalized.Contains("spare");
+    }
+
+    private static bool IsUsefulSignalName(string name)
+    {
+        var normalized = name.Trim().ToLowerInvariant();
+
+        return normalized.Contains("valore")
+            || normalized.Contains("stato")
+            || normalized.Contains("modo")
+            || normalized.Contains("frequenza")
+            || normalized.Contains("tensione")
+            || normalized.Contains("corrente")
+            || normalized.Contains("coppia")
+            || normalized.Contains("potenza")
+            || normalized.Contains("veloc")
+            || normalized.Contains("energia")
+            || normalized.Contains("consumo")
+            || normalized.Contains("qt")
+            || normalized == "q"
+            || normalized.Contains("set")
+            || normalized.Contains("mag")
+            || normalized.Contains("manut")
+            || normalized.Contains("abilit");
+    }
+
+    private static bool IsStandaloneDirectSignal(OpcUaNodeFlat node, IReadOnlyDictionary<int, List<OpcUaNodeFlat>> childrenLookup)
+    {
+        if (node.Kind != "tag_field")
+        {
+            return false;
+        }
+
+        var hasChildren = childrenLookup.TryGetValue(node.Id, out var children) && children.Count > 0;
+
+        return !hasChildren;
+    }
+
+    private static List<DiscoveredSignalCandidate> BuildSignalCandidates(
+        string sectionDisplayName,
+        List<OpcUaNodeFlat> allNodes)
+    {
+        var candidates = new List<DiscoveredSignalCandidate>();
+
+        var nodesById = allNodes.ToDictionary(x => x.Id);
+        var childrenLookup = allNodes
+            .Where(x => x.ParentNodeId.HasValue)
+            .GroupBy(x => x.ParentNodeId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        foreach (var node in allNodes)
+        {
+            if (node.DisplayName.Equals(sectionDisplayName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (IsTechnicalNodeName(node.DisplayName))
+            {
+                continue;
+            }
+
+            if (IsStandaloneDirectSignal(node, childrenLookup))
+            {
+                candidates.Add(new DiscoveredSignalCandidate
+                {
+                    TagName = node.DisplayName,
+                    DisplayName = node.DisplayName,
+                    NodeId = node.NodeId
+                });
+
+                continue;
+            }
+
+            if (!childrenLookup.TryGetValue(node.Id, out var children) || children.Count == 0)
+            {
+                continue;
+            }
+
+            var usefulChildren = children
+                .Where(child =>
+                    child.Kind == "tag_field"
+                    && !IsTechnicalNodeName(child.DisplayName)
+                    && IsUsefulSignalName(child.DisplayName))
+                .ToList();
+
+            foreach (var child in usefulChildren)
+            {
+                candidates.Add(new DiscoveredSignalCandidate
+                {
+                    TagName = $"{node.DisplayName}_{child.DisplayName}".Replace(" ", "_"),
+                    DisplayName = $"{node.DisplayName} / {child.DisplayName}",
+                    NodeId = child.NodeId
+                });
+            }
+        }
+
+        return candidates
+            .GroupBy(x => x.NodeId)
+            .Select(g => g.First())
+            .OrderBy(x => x.DisplayName)
+            .ToList();
     }
 
     public List<EnabledOpcUaTagDto> GetEnabledTags()

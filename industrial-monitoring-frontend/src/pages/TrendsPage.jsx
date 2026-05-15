@@ -135,6 +135,22 @@
               to: filters.to,
               timeRange: "custom",
             };
+            
+            localStorage.setItem("dashboardTrendTag", filters.selectedTag);
+
+            const selectedTagOption = enabledTags.find((tag) => tag.nodeId === filters.selectedTag);
+
+            localStorage.setItem(
+              "dashboardTrendTagLabel",
+              selectedTagOption
+                ? `${selectedTagOption.sectionName} / ${selectedTagOption.displayName}`
+                : filters.selectedTag
+            );
+
+            localStorage.setItem(
+              "dashboardTrendTimeRange",
+              filterMode === "preset" ? filters.timeRange : "last-24h"
+            );
 
       await loadTrends(requestFilters);
     }
@@ -198,7 +214,7 @@
     }, []);
 
 
-    const filteredEnabledTags = enabledTags.filter((tag) => {
+  const filteredEnabledTags = enabledTags.filter((tag) => {
   const search = tagSearch.trim().toLowerCase();
 
   if (!search) {
@@ -215,6 +231,38 @@
     nodeId.includes(search)
   );
 });
+
+const chartData = trendsData.chartPoints.map((point) => {
+  const timestamp = point.timestampUtc ? new Date(point.timestampUtc) : null;
+
+  let xLabel = point.time ?? "";
+
+  if (timestamp) {
+    if (filters.timeRange === "last-1h") {
+      xLabel = timestamp.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } else if (filters.timeRange === "last-24h") {
+      xLabel = timestamp.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } else if (filters.timeRange === "last-7d" || filters.timeRange === "this-week") {
+      xLabel = timestamp.toLocaleDateString([], {
+        weekday: "short",
+        day: "2-digit",
+        month: "2-digit",
+      });
+    }
+  }
+
+  return {
+    ...point,
+    xLabel,
+  };
+});
+
 
     return (
       <PageStateWrapper
@@ -333,9 +381,9 @@
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height={320}>
-                  <LineChart data={trendsData.chartPoints}>
+                    <LineChart data={chartData}>
                     <CartesianGrid stroke="rgba(148, 163, 184, 0.12)" />
-                    <XAxis dataKey="time" stroke="#9fb0c3" />
+                    <XAxis dataKey="xLabel" stroke="#9fb0c3" />
                     <YAxis stroke="#9fb0c3" />
                     <Tooltip
                       contentStyle={{
