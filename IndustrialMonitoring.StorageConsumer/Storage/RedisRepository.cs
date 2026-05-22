@@ -30,8 +30,6 @@ public class RedisRepository : IRedisRepository
             string value = JsonSerializer.Serialize(reading);
 
             await db.StringSetAsync(key, value);
-
-            _logger.LogInformation("Saved latest value to Redis for key: {Key}", key);
         }
         catch (Exception ex)
         {

@@ -41,7 +41,8 @@ function DashboardPage() {
 
         const savedTagId = localStorage.getItem("dashboardTrendTag");
         const savedTagLabel = localStorage.getItem("dashboardTrendTagLabel");
-        const savedTimeRange = localStorage.getItem("dashboardTrendTimeRange") || "last-24h";
+        const savedTimeRange =
+          localStorage.getItem("dashboardTrendTimeRange") || "last-24h";
 
         if (savedTagId) {
           const trendData = await getTrendsData({
@@ -64,23 +65,10 @@ function DashboardPage() {
     loadDashboard();
   }, []);
 
-  const trendChartData = trendSnapshot.chartPoints.map((point) => {
-    const timestamp = point.timestampUtc ? new Date(point.timestampUtc) : null;
-
-    let xLabel = point.time ?? "";
-
-    if (timestamp) {
-      xLabel = timestamp.toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    }
-
-    return {
-      ...point,
-      xLabel,
-    };
-  });
+  const trendChartData = trendSnapshot.chartPoints.map((point) => ({
+    ...point,
+    xLabel: point.xAxisLabel ?? point.time ?? "",
+  }));
 
   return (
     <PageStateWrapper
@@ -155,7 +143,10 @@ function DashboardPage() {
                   fontSize: "14px",
                 }}
               >
-                Last viewed tag: <strong style={{ color: "#e6edf3" }}>{trendSnapshot.selectedTagLabel}</strong>
+                Last viewed tag:{" "}
+                <strong style={{ color: "#e6edf3" }}>
+                  {trendSnapshot.selectedTagLabel}
+                </strong>
               </div>
             ) : null}
 

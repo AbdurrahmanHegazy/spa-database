@@ -114,6 +114,7 @@ public class TrendsService : ITrendsService
                 .Select(x => new TrendPointDto
                 {
                     Time = TimeZoneHelper.UtcToRome(x.Timestamp).ToString("HH:mm"),
+                    XAxisLabel = FormatChartAxisLabel(x.Timestamp, resolvedTimeRange),
                     TimestampUtc = x.Timestamp,
                     Value = x.NumericValue!.Value
                 })
@@ -169,6 +170,22 @@ public class TrendsService : ITrendsService
 
         return results;
     }
+
+
+    private static string FormatChartAxisLabel(DateTime timestampUtc, string timeRange)
+    {
+        var localTime = TimeZoneHelper.UtcToRome(timestampUtc);
+
+        return timeRange switch
+        {
+            "last-1h" => localTime.ToString("HH:mm"),
+            "last-24h" => localTime.ToString("HH:mm"),
+            "last-7d" => localTime.ToString("ddd dd/MM"),
+            "this-week" => localTime.ToString("ddd dd/MM"),
+            _ => localTime.ToString("HH:mm")
+        };
+    }
+
 
     private static (DateTime fromUtc, DateTime toUtc, string resolvedTimeRange) ResolveTimeWindow(
         string? from,

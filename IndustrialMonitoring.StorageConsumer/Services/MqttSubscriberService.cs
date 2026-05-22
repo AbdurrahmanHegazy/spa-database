@@ -44,8 +44,6 @@ public class MqttSubscriberService : IMqttSubscriberService
                 {
                     await _readingRepository.SaveAsync(reading, cancellationToken);
                     await _redisRepository.SaveLatestAsync(reading);
-
-                    _logger.LogInformation("MQTT reading saved to database and Redis for tag: {TagName}", reading.TagName);
                 }
                 else
                 {

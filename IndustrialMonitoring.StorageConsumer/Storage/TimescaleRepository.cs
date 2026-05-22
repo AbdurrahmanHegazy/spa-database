@@ -67,8 +67,6 @@ public class TimescaleRepository : IReadingRepository
             insertCommand.Parameters.AddWithValue("source", reading.Source);
 
             await insertCommand.ExecuteNonQueryAsync(cancellationToken);
-
-            Console.WriteLine($"[DB INSERT] Saved reading for tag: {reading.TagName}");
         }
         catch (Exception ex)
         {
