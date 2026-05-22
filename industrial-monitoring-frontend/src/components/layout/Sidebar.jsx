@@ -1,4 +1,4 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 
 const navItems = [
     { label: "Dashboard", path: "/" },
@@ -6,10 +6,17 @@ const navItems = [
     { label: "Trends", path: "/trends" },
     { label: "Alerts", path: "/alerts" },
     { label: "OPC UA Explorer", path: "/opcua-explorer" },
-    { label: "Login", path: "/login" },
 ];
 
 function Sidebar() {
+    const navigate = useNavigate();
+
+    function handleLogout() {
+        localStorage.removeItem("accessToken");
+        localStorage.removeItem("refreshToken");
+        navigate("/login");
+    }
+
     return (
         <aside className="sidebar">
             <div className="sidebar-brand">
@@ -30,6 +37,10 @@ function Sidebar() {
                     </NavLink>
                 ))}
             </nav>
+
+            <button className="sidebar-link" onClick={handleLogout}>
+                Logout
+            </button>
         </aside>
     );
 }
