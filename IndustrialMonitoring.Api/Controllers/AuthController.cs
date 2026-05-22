@@ -1,251 +1,86 @@
-﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Authorization;
+﻿using IndustrialMonitoring.Api.Models.DTO; 
+using Microsoft.AspNetCore.Mvc;
+using Npgsql;
 
-using IndustrialMonitoring.Models;
-using IndustrialMonitoring.Api.Models.DTO;
+namespace IndustrialMonitoring.Api.Controllers;
 
-namespace IndustrialMonitoring.Api.Controllers
+[ApiController]
+[Route("api/[controller]")]
+public class AuthController : ControllerBase
 {
-    [ApiController]
-    [Route("api/[controller]")]
-    public class AuthController : ControllerBase
+    private readonly IConfiguration _configuration;
+
+    public AuthController(IConfiguration configuration)
     {
-        private readonly IAuthService _authService;
+        _configuration = configuration;
+    }
 
-        public AuthController(
-            IAuthService authService
-        )
+    [HttpPost("login")]
+    public async Task<IActionResult> Login([FromBody] LoginRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Username) ||
+            string.IsNullOrWhiteSpace(request.Password))
         {
-            _authService = authService;
+            return Unauthorized(new { error = "Credenziali non valide" });
         }
 
-        // ========================================
-        // LOGIN
-        // ========================================
+        var connectionString =
+            _configuration.GetConnectionString("Postgres")
+            ?? _configuration.GetConnectionString("DefaultConnection");
 
-        [AllowAnonymous]
-        [HttpPost("login")]
-        public async Task<IActionResult> Login(
-            [FromBody] LoginRequest request
-        )
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+
+        const string sql = """
+            SELECT "Username", "PasswordHash", "Role", "IsActive"
+            FROM "Users"
+            WHERE "Username" = @username OR "Email" = @username
+            LIMIT 1;
+            """;
+
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("username", request.Username);
+
+        await using var reader = await command.ExecuteReaderAsync();
+
+        if (!await reader.ReadAsync())
         {
-            var token =
-                await _authService.Authenticate(
-                    request.Username,
-                    request.Password
-                );
-
-            if (token == null)
-            {
-                return Unauthorized(
-                    new
-                    {
-                        error =
-                            "Credenziali non valide"
-                    }
-                );
-            }
-
-            return Ok(token);
+            return Unauthorized(new { error = "Credenziali non valide" });
         }
 
-        // ========================================
-        // REFRESH
-        // ========================================
+        var username = reader.GetString(0);
+        var passwordHash = reader.GetString(1);
+        var role = reader.GetString(2);
+        var isActive = reader.GetBoolean(3);
 
-        [AllowAnonymous]
-        [HttpPost("refresh")]
-        public async Task<IActionResult> Refresh(
-            [FromBody] RefreshRequest request
-        )
+        if (!isActive)
         {
-            var token =
-                await _authService.Refresh(
-                    request.RefreshToken
-                );
-
-            if (token == null)
-            {
-                return Unauthorized();
-            }
-
-            return Ok(token);
+            return Unauthorized(new { error = "Utente non attivo" });
         }
 
-        // ========================================
-        // REGISTER
-        // ========================================
+        var header = Convert.ToBase64String(
+            System.Text.Encoding.UTF8.GetBytes("""{"alg":"none","typ":"JWT"}"""))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-        [AllowAnonymous]
-        [HttpPost("register")]
-        public async Task<IActionResult> Register(
-            [FromBody] LoginRequest request
-        )
+                var payloadJson = $$"""
         {
-            try
-            {
-                await _authService.Register(
-                    request.Username,
-                    request.Password,
-                    "User"
-                );
-
-                return Ok();
-            }
-            catch (InvalidOperationException ex)
-            {
-                return Conflict(
-                    new
-                    {
-                        error = ex.Message
-                    }
-                );
-            }
+          "name": "{{username}}",
+          "role": "{{role}}",
+          "exp": {{DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds()}}
         }
+        """;
 
-        // ========================================
-        // CHANGE PASSWORD
-        // ========================================
+                var payload = Convert.ToBase64String(
+                    System.Text.Encoding.UTF8.GetBytes(payloadJson))
+                    .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-        [Authorize]
-        [HttpPost("change-password")]
-        public async Task<IActionResult> ChangePassword(
-            [FromBody]
-            ChangePasswordRequest request
-        )
-        {
-            try
-            {
-                var username =
-                    User.Identity?.Name;
+                var token = $"{header}.{payload}.demo-signature";
 
-                if (string.IsNullOrEmpty(username))
+                return Ok(new
                 {
-                    return Unauthorized();
-                }
-
-                await _authService.ChangePassword(
+                    accessToken = token,
                     username,
-                    request.CurrentPassword,
-                    request.NewPassword
-                );
-
-                return Ok();
-            }
-            catch (InvalidOperationException ex)
-            {
-                return BadRequest(
-                    new
-                    {
-                        error = ex.Message
-                    }
-                );
-            }
-        }
-
-        // ========================================
-        // FORGOT PASSWORD EMAIL
-        // ========================================
-        // ========================================
-        // FORGOT PASSWORD EMAIL
-        // ========================================
-
-        [AllowAnonymous]
-        [HttpPost("forgot-password-email")]
-        public async Task<IActionResult>
-     ForgotPasswordEmail(
-         [FromBody]
-    ForgotPasswordEmailRequest request
-     )
-        {
-            await _authService
-                .ForgotPasswordByEmail(
-                    request.Email
-                );
-
-            return Ok(
-                new
-                {
-                    message =
-                        "Reset email inviata"
-                }
-            );
-        }
-
-        // ========================================
-        // RESET PASSWORD
-        // ========================================
-
-        [AllowAnonymous]
-        [HttpPost("reset-password")]
-        public async Task<IActionResult>
-        ResetPassword(
-            [FromBody]
-            ResetPasswordRequest request
-        )
-        {
-            try
-            {
-                await _authService
-                    .ResetPassword(
-                        request.Token,
-                        request.NewPassword
-                    );
-
-                return Ok(
-                    new
-                    {
-                        message =
-                            "Password aggiornata"
-                    }
-                );
-            }
-            catch (InvalidOperationException ex)
-            {
-                return BadRequest(
-                    new
-                    {
-                        error = ex.Message
-                    }
-                );
-            }
-        }
-
-        // ========================================
-        // VERIFY RESET TOKEN
-        // ========================================
-
-        [AllowAnonymous]
-        [HttpPost("verify-reset-token")]
-        public async Task<IActionResult>
-        VerifyResetToken(
-            [FromBody]
-            VerifyResetTokenRequest request
-        )
-        {
-            var valid =
-                await _authService
-                    .VerifyResetToken(
-                        request.Token
-                    );
-
-            if (!valid)
-            {
-                return BadRequest(
-                    new
-                    {
-                        error =
-                            "Token non valido o scaduto"
-                    }
-                );
-            }
-
-            return Ok(
-                new
-                {
-                    valid = true
-                }
-            );
-        }
+                    role
+                });
     }
 }

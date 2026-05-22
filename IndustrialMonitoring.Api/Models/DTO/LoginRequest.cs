@@ -1,4 +1,4 @@
-﻿namespace IndustrialMonitoring.Models
+﻿namespace IndustrialMonitoring.Api.Models.DTO
 {
     public class LoginRequest
     {

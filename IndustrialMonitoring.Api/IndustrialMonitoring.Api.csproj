@@ -14,7 +14,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="Controllers\AuthController.cs" />
     <Compile Remove="Services\AuthService.cs" />
     <Compile Remove="Services\EmailService.cs" />
     <Compile Remove="Services\IAuthService.cs" />
