@@ -38,11 +38,13 @@ function Sidebar() {
                 ))}
             </nav>
 
-            <button className="sidebar-link" onClick={handleLogout}>
+            <button className="sidebar-logout-button" onClick={handleLogout}>
                 Logout
             </button>
         </aside>
     );
 }
+
+
 
 export default Sidebar;
