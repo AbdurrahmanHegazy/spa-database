@@ -6,6 +6,7 @@ const navItems = [
     { label: "Trends", path: "/trends" },
     { label: "Alerts", path: "/alerts" },
     { label: "OPC UA Explorer", path: "/opcua-explorer" },
+    { label: "Login", path: "/login" },
 ];
 
 function Sidebar() {

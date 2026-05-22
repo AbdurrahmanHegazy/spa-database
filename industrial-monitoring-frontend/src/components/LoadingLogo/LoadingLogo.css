@@ -1,0 +1,350 @@
+/* ========================================
+   CONTAINER
+======================================== */
+
+.loading-container {
+  position: relative;
+
+  width: 100%;
+  height: 100%;
+
+  display: flex;
+  justify-content: center;
+  align-items: center;
+
+  overflow: hidden;
+
+  background:
+    linear-gradient(
+      135deg,
+      #020617 0%,
+      #0f172a 40%,
+      #111827 100%
+    );
+}
+
+.loading-container.fullscreen {
+  position: fixed;
+
+  inset: 0;
+
+  width: 100vw;
+  height: 100vh;
+
+  z-index: 99999;
+}
+
+/* ========================================
+   BACKGROUND GRID
+======================================== */
+
+.loading-bg-grid {
+  position: absolute;
+  inset: 0;
+
+  background-image:
+    linear-gradient(
+      rgba(255,255,255,0.02) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      rgba(255,255,255,0.02) 1px,
+      transparent 1px
+    );
+
+  background-size: 50px 50px;
+
+  animation:
+    gridMove 14s linear infinite;
+}
+
+@keyframes gridMove {
+
+  0% {
+    transform: translate(0,0);
+  }
+
+  100% {
+    transform: translate(50px,50px);
+  }
+}
+
+/* ========================================
+   GLOW EFFECTS
+======================================== */
+
+.loading-bg-glow {
+  position: absolute;
+
+  width: 420px;
+  height: 420px;
+
+  border-radius: 50%;
+
+  filter: blur(90px);
+
+  opacity: 0.18;
+}
+
+.loading-glow-1 {
+  background: #22c55e;
+
+  top: -120px;
+  left: -120px;
+
+  animation:
+    glowFloat1 8s ease-in-out infinite;
+}
+
+.loading-glow-2 {
+  background: #00bfff;
+
+  bottom: -120px;
+  right: -120px;
+
+  animation:
+    glowFloat2 8s ease-in-out infinite;
+}
+
+@keyframes glowFloat1 {
+
+  0%,100% {
+    transform: translate(0,0);
+  }
+
+  50% {
+    transform: translate(40px,40px);
+  }
+}
+
+@keyframes glowFloat2 {
+
+  0%,100% {
+    transform: translate(0,0);
+  }
+
+  50% {
+    transform: translate(-40px,-40px);
+  }
+}
+
+/* ========================================
+   MAIN WRAPPER
+======================================== */
+
+.logo-wrapper {
+  position: relative;
+
+  width: 320px;
+  height: 320px;
+
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+
+  z-index: 2;
+}
+
+/* ========================================
+   RINGS
+======================================== */
+
+.ring {
+  position: absolute;
+
+  border-radius: 50%;
+}
+
+.ring-1 {
+  width: 250px;
+  height: 250px;
+
+  border:
+    4px solid rgba(34,197,94,0.18);
+
+  border-top-color:
+    rgba(34,197,94,0.95);
+
+  animation:
+    spin 2.2s linear infinite;
+}
+
+.ring-2 {
+  width: 290px;
+  height: 290px;
+
+  border:
+    3px solid rgba(0,191,255,0.12);
+
+  border-bottom-color:
+    rgba(0,191,255,0.9);
+
+  animation:
+    spinReverse 3s linear infinite;
+}
+
+/* ========================================
+   LOGO
+======================================== */
+
+.logo {
+  width: 170px;
+
+  object-fit: contain;
+
+  z-index: 5;
+
+  animation:
+    logoFloat 3s ease-in-out infinite,
+    logoGlow 2s ease-in-out infinite alternate;
+}
+
+@keyframes logoFloat {
+
+  0%,100% {
+    transform: translateY(0px);
+  }
+
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+@keyframes logoGlow {
+
+  from {
+
+    filter:
+      drop-shadow(0 0 12px rgba(34,197,94,0.35))
+      drop-shadow(0 0 20px rgba(0,191,255,0.2));
+  }
+
+  to {
+
+    filter:
+      drop-shadow(0 0 26px rgba(34,197,94,0.7))
+      drop-shadow(0 0 40px rgba(0,191,255,0.4));
+  }
+}
+
+/* ========================================
+   TEXT
+======================================== */
+
+.loading-message {
+  margin-top: 28px;
+
+  color: #f8fafc;
+
+  font-size: 15px;
+
+  font-weight: 700;
+
+  text-transform: uppercase;
+
+  letter-spacing: 1px;
+
+  text-align: center;
+}
+
+/* ========================================
+   DOTS
+======================================== */
+
+.loading-dots {
+  margin-top: 12px;
+
+  display: flex;
+  gap: 8px;
+}
+
+.loading-dots span {
+  width: 10px;
+  height: 10px;
+
+  border-radius: 50%;
+
+  background: #22c55e;
+
+  animation:
+    dotPulse 1.2s infinite;
+}
+
+.loading-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.loading-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes dotPulse {
+
+  0%,100% {
+    opacity: 0.3;
+    transform: scale(0.8);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.3);
+  }
+}
+
+/* ========================================
+   SPIN
+======================================== */
+
+@keyframes spin {
+
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spinReverse {
+
+  from {
+    transform: rotate(360deg);
+  }
+
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+/* ========================================
+   RESPONSIVE
+======================================== */
+
+@media (max-width: 768px) {
+
+  .logo-wrapper {
+    width: 260px;
+    height: 260px;
+  }
+
+  .ring-1 {
+    width: 210px;
+    height: 210px;
+  }
+
+  .ring-2 {
+    width: 240px;
+    height: 240px;
+  }
+
+  .logo {
+    width: 130px;
+  }
+
+  .loading-message {
+    font-size: 13px;
+  }
+}

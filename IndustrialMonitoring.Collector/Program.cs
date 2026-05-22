@@ -19,5 +19,8 @@ builder.Services.AddHostedService<OpcUaDiscoveryWorker>();
 builder.Services.AddHostedService<CollectorWorker>();
 builder.Services.AddSingleton<OpcUaHierarchyPersistenceService>();
 
+
+
+
 var host = builder.Build();
 host.Run();

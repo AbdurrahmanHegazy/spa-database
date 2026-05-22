@@ -3,20 +3,17 @@ using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// Temporary test service registration
 builder.Services.AddScoped<IDashboardService, DashboardService>();
-builder.Services.AddScoped<IMonitoringService, MonitoringService>(); 
+builder.Services.AddScoped<IMonitoringService, MonitoringService>();
 builder.Services.AddScoped<ITagDetailsService, TagDetailsService>();
 builder.Services.AddScoped<IAlertsService, AlertsService>();
 builder.Services.AddScoped<ITrendsService, TrendsService>();
 builder.Services.AddScoped<IOpcUaDiscoveryService, OpcUaDiscoveryService>();
 
-// CORS for React frontend
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("FrontendPolicy", policy =>
@@ -27,6 +24,7 @@ builder.Services.AddCors(options =>
             .AllowAnyMethod();
     });
 });
+
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 {
     var connectionString = builder.Configuration["Redis:ConnectionString"] ?? "localhost:6379";
@@ -35,7 +33,6 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();

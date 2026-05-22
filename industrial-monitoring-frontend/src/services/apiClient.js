@@ -22,3 +22,13 @@ export function buildQueryString(params) {
     const queryString = searchParams.toString();
     return queryString ? `?${queryString}` : "";
 }
+
+export async function apiFetch(path, options = {}) {
+    return fetch(`${API_BASE_URL}${path}`, {
+        headers: {
+            "Content-Type": "application/json",
+            ...(options.headers || {})
+        },
+        ...options
+    });
+}
