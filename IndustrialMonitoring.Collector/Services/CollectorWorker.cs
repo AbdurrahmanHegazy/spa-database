@@ -34,56 +34,92 @@ public class CollectorWorker : BackgroundService
             return;
         }
 
-        _logger.LogInformation("Sampling worker started.");
+        _logger.LogInformation("Dynamic subscription worker started.");
 
         await _opcUaClient.ConnectAsync(stoppingToken);
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            _logger.LogInformation("Starting reading cycle at: {Time}", DateTime.Now);
-
-            var enabledTagNodeIds = await _enabledTagsProvider.GetEnabledTagNodeIdsAsync(stoppingToken);
-
-            _logger.LogInformation("Enabled tags loaded from database: {Count}", enabledTagNodeIds.Count);
-
-            if (enabledTagNodeIds.Count == 0)
+            while (!stoppingToken.IsCancellationRequested)
             {
-                _logger.LogWarning("No enabled tags found in database.");
-            }
-            else
-            {
-                foreach (string tagNodeId in enabledTagNodeIds)
+                var enabledTagNodeIds = await _enabledTagsProvider.GetEnabledTagNodeIdsAsync(stoppingToken);
+                var subscribedTagNodeIds = _opcUaClient.GetSubscribedTagNodeIds();
+
+                var enabledSet = enabledTagNodeIds.ToHashSet(StringComparer.Ordinal);
+                var subscribedSet = subscribedTagNodeIds.ToHashSet(StringComparer.Ordinal);
+
+                var tagsToAdd = enabledSet.Except(subscribedSet).ToList();
+                var tagsToRemove = subscribedSet.Except(enabledSet).ToList();
+
+                _logger.LogInformation(
+                    "Subscription reconciliation -> Enabled: {EnabledCount}, Subscribed: {SubscribedCount}, ToAdd: {ToAddCount}, ToRemove: {ToRemoveCount}",
+                    enabledSet.Count,
+                    subscribedSet.Count,
+                    tagsToAdd.Count,
+                    tagsToRemove.Count);
+
+                foreach (var tagNodeId in tagsToAdd)
                 {
-                    _logger.LogInformation("Reading enabled tag: {TagNodeId}", tagNodeId);
+                    _logger.LogInformation(
+                        "Adding subscription for enabled tag: {TagNodeId}",
+                        tagNodeId);
 
-                    var reading = await _opcUaClient.ReadTagAsync(tagNodeId, stoppingToken);
+                    await _opcUaClient.AddTagSubscriptionAsync(
+                        tagNodeId,
+                        reading =>
+                        {
+                            _logger.LogInformation(
+                                "Subscription callback -> Tag: {TagName}, Value: {Value}, Timestamp: {Timestamp:O}, Quality: {Quality}, Source: {Source}",
+                                reading.TagName,
+                                reading.Value,
+                                reading.Timestamp,
+                                reading.Quality,
+                                reading.Source);
 
-                    if (reading is not null)
-                    {
-                        _logger.LogInformation(
-                            "Tag: {TagName}, Value: {Value}, Timestamp: {Timestamp}, Quality: {Quality}, Source: {Source}",
-                            reading.TagName,
-                            reading.Value,
-                            reading.Timestamp,
-                            reading.Quality,
-                            reading.Source);
+                            _ = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    await _mqttPublisherService.PublishAsync(reading, stoppingToken);
 
-                        await _mqttPublisherService.PublishAsync(reading, stoppingToken);
-                    }
-                    else
-                    {
-                        _logger.LogWarning("No reading returned for tag: {TagNodeId}", tagNodeId);
-                    }
+                                    _logger.LogInformation(
+                                        "MQTT publish completed -> Tag: {TagName}, Value: {Value}, Timestamp: {Timestamp:O}",
+                                        reading.TagName,
+                                        reading.Value,
+                                        reading.Timestamp);
+                                }
+                                catch (Exception ex)
+                                {
+                                    _logger.LogError(
+                                        ex,
+                                        "MQTT publish failed -> Tag: {TagName}, Value: {Value}, Timestamp: {Timestamp:O}",
+                                        reading.TagName,
+                                        reading.Value,
+                                        reading.Timestamp);
+                                }
+                            }, stoppingToken);
+                        },
+                        stoppingToken);
                 }
+
+                foreach (var tagNodeId in tagsToRemove)
+                {
+                    _logger.LogInformation(
+                        "Removing subscription for disabled tag: {TagNodeId}",
+                        tagNodeId);
+
+                    await _opcUaClient.RemoveTagSubscriptionAsync(tagNodeId, stoppingToken);
+                }
+
+                await Task.Delay(
+                    TimeSpan.FromSeconds(_collectorSettings.ReadIntervalSeconds),
+                    stoppingToken);
             }
-
-            _logger.LogInformation(
-                "Reading cycle completed. Waiting {Seconds} seconds...",
-                _collectorSettings.ReadIntervalSeconds);
-
-            await Task.Delay(
-                TimeSpan.FromSeconds(_collectorSettings.ReadIntervalSeconds),
-                stoppingToken);
+        }
+        finally
+        {
+            await _opcUaClient.StopSubscriptionAsync(stoppingToken);
+            _logger.LogInformation("Dynamic subscription worker stopped.");
         }
     }
 }

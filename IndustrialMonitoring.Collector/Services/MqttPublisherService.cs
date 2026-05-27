@@ -12,38 +12,67 @@ public class MqttPublisherService : IMqttPublisherService
     private readonly MqttSettings _mqttSettings;
     private readonly ILogger<MqttPublisherService> _logger;
 
+    private readonly IMqttClient _client;
+    private readonly SemaphoreSlim _publishLock = new(1, 1);
+
     public MqttPublisherService(
         IOptions<MqttSettings> mqttOptions,
         ILogger<MqttPublisherService> logger)
     {
         _mqttSettings = mqttOptions.Value;
         _logger = logger;
+
+        var factory = new MqttClientFactory();
+        _client = factory.CreateMqttClient();
     }
 
     public async Task PublishAsync(TagReading reading, CancellationToken cancellationToken)
     {
-        var factory = new MqttClientFactory();
-        using var client = factory.CreateMqttClient();
+        await _publishLock.WaitAsync(cancellationToken);
 
-        var options = new MqttClientOptionsBuilder()
-            .WithTcpServer(_mqttSettings.BrokerHost, _mqttSettings.BrokerPort)
-            .WithClientId(_mqttSettings.ClientId)
-            .Build();
+        try
+        {
+            if (!_client.IsConnected)
+            {
+                var options = new MqttClientOptionsBuilder()
+                    .WithTcpServer(_mqttSettings.BrokerHost, _mqttSettings.BrokerPort)
+                    .WithClientId(_mqttSettings.ClientId)
+                    .Build();
 
-        await client.ConnectAsync(options, cancellationToken);
+                await _client.ConnectAsync(options, cancellationToken);
 
-        string payload = JsonSerializer.Serialize(reading);
+                _logger.LogInformation(
+                    "Connected MQTT publisher client to broker at {Host}:{Port}",
+                    _mqttSettings.BrokerHost,
+                    _mqttSettings.BrokerPort);
+            }
 
-        var message = new MqttApplicationMessageBuilder()
-            .WithTopic(_mqttSettings.Topic)
-            .WithPayload(Encoding.UTF8.GetBytes(payload))
-            .Build();
+            string payload = JsonSerializer.Serialize(reading);
 
-        await client.PublishAsync(message, cancellationToken);
+            var message = new MqttApplicationMessageBuilder()
+                .WithTopic(_mqttSettings.Topic)
+                .WithPayload(Encoding.UTF8.GetBytes(payload))
+                .Build();
 
-        _logger.LogInformation(
-            "Published MQTT message for tag {TagName} to topic {Topic}",
-            reading.TagName,
-            _mqttSettings.Topic);
+            await _client.PublishAsync(message, cancellationToken);
+
+            _logger.LogInformation(
+                "Published MQTT message for tag {TagName} to topic {Topic}",
+                reading.TagName,
+                _mqttSettings.Topic);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Failed to publish MQTT message for tag {TagName}",
+                reading.TagName);
+
+            throw;
+        }
+        finally
+        {
+            _publishLock.Release();
+        }
     }
 }

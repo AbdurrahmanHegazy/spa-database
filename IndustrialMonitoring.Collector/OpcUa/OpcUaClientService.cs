@@ -6,7 +6,7 @@ using Opc.Ua.Client;
 using Opc.Ua.Configuration;
 using System.Text;
 using System.IO;
-
+using System.Globalization;
 
 namespace IndustrialMonitoring.Collector.OpcUa;
 
@@ -15,7 +15,8 @@ public class OpcUaClientService : IOpcUaClient
     private readonly ILogger<OpcUaClientService> _logger;
     private readonly OpcUaSettings _settings;
     private Session? _session;
-
+    private Subscription? _subscription;
+    private readonly Dictionary<string, MonitoredItem> _monitoredItems = new();
 
     public async Task<DiscoveredOpcUaProject?> DiscoverProjectAsync(string rootNodeId, CancellationToken cancellationToken)
     {
@@ -586,5 +587,206 @@ public class OpcUaClientService : IOpcUaClient
             Console.WriteLine($"Failed to read OPC UA tag '{tagName}': {ex.Message}");
             return Task.FromResult<TagReading?>(null);
         }
+    }
+
+    public Task AddTagSubscriptionAsync(string tagNodeId,
+    Action<TagReading> onValueChanged,
+    CancellationToken cancellationToken)
+    {
+        if (_session is null || !_session.Connected)
+        {
+            throw new InvalidOperationException("OPC UA session is not connected.");
+        }
+
+        if (_subscription is null)
+        {
+            _subscription = new Subscription(_session.DefaultSubscription)
+            {
+                DisplayName = "EnabledTagsSubscription",
+                PublishingInterval = 1000,
+                KeepAliveCount = 10,
+                LifetimeCount = 20,
+                PublishingEnabled = true
+            };
+
+            _session.AddSubscription(_subscription);
+            _subscription.Create();
+
+            _logger.LogInformation("Created shared OPC UA subscription.");
+        }
+
+        if (_monitoredItems.ContainsKey(tagNodeId))
+        {
+            _logger.LogInformation(
+                "Subscription already exists for tag: {TagNodeId}",
+                tagNodeId);
+
+            return Task.CompletedTask;
+        }
+
+        var nodeId = NodeId.Parse(tagNodeId);
+
+        var monitoredItem = new MonitoredItem(_subscription.DefaultItem)
+        {
+            DisplayName = tagNodeId,
+            StartNodeId = nodeId,
+            AttributeId = Attributes.Value,
+            SamplingInterval = 1000,
+            QueueSize = 100,
+            DiscardOldest = true
+        };
+
+        monitoredItem.Notification += (_, _) =>
+        {
+            try
+            {
+                foreach (var value in monitoredItem.DequeueValues())
+                {
+                    var rawTimestamp = value.SourceTimestamp != DateTime.MinValue
+                        ? value.SourceTimestamp
+                        : value.ServerTimestamp;
+
+                    DateTime utcTimestamp;
+
+                    if (rawTimestamp == DateTime.MinValue)
+                    {
+                        utcTimestamp = DateTime.UtcNow;
+                    }
+                    else if (rawTimestamp.Kind == DateTimeKind.Utc)
+                    {
+                        utcTimestamp = rawTimestamp;
+                    }
+                    else if (rawTimestamp.Kind == DateTimeKind.Local)
+                    {
+                        utcTimestamp = rawTimestamp.ToUniversalTime();
+                    }
+                    else
+                    {
+                        utcTimestamp = DateTime.SpecifyKind(rawTimestamp, DateTimeKind.Utc);
+                    }
+
+                    var reading = new TagReading
+                    {
+                        TagName = tagNodeId,
+                        Value = value.Value?.ToString() ?? "null",
+                        Timestamp = utcTimestamp,
+                        Quality = StatusCode.IsGood(value.StatusCode)
+                            ? "Good"
+                            : value.StatusCode.ToString(),
+                        Source = "OPC UA Subscription"
+                    };
+
+                    _logger.LogInformation(
+                        "SUBSCRIPTION update -> Tag: {TagName}, Value: {Value}, Timestamp: {Timestamp:O}",
+                        reading.TagName,
+                        reading.Value,
+                        reading.Timestamp);
+
+                    onValueChanged(reading);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Error while handling OPC UA subscription notification for tag: {TagNodeId}",
+                    tagNodeId);
+            }
+        };
+
+        _subscription.AddItem(monitoredItem);
+        _subscription.ApplyChanges();
+
+        _monitoredItems[tagNodeId] = monitoredItem;
+
+        _logger.LogInformation(
+            "Started OPC UA monitored item for tag: {TagNodeId}",
+            tagNodeId);
+
+        return Task.CompletedTask;
+    }
+    public Task RemoveTagSubscriptionAsync(
+    string tagNodeId,
+    CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_subscription is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (!_monitoredItems.TryGetValue(tagNodeId, out var monitoredItem))
+            {
+                _logger.LogInformation(
+                    "No OPC UA monitored item found to remove for tag: {TagNodeId}",
+                    tagNodeId);
+
+                return Task.CompletedTask;
+            }
+
+            _subscription.RemoveItem(monitoredItem);
+            _subscription.ApplyChanges();
+
+            _monitoredItems.Remove(tagNodeId);
+
+            _logger.LogInformation(
+                "Removed OPC UA monitored item for tag: {TagNodeId}",
+                tagNodeId);
+
+            if (_monitoredItems.Count == 0)
+            {
+                _subscription.Delete(true);
+                _session?.RemoveSubscription(_subscription);
+                _subscription.Dispose();
+                _subscription = null;
+
+                _logger.LogInformation("Removed last monitored item and disposed shared OPC UA subscription.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Error while removing OPC UA monitored item for tag: {TagNodeId}",
+                tagNodeId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public IReadOnlyCollection<string> GetSubscribedTagNodeIds()
+    {
+        return _monitoredItems.Keys.ToList().AsReadOnly();
+    }
+
+    public Task StopSubscriptionAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_subscription is not null)
+            {
+                foreach (var monitoredItem in _monitoredItems.Values)
+                {
+                    _subscription.RemoveItem(monitoredItem);
+                }
+
+                _monitoredItems.Clear();
+
+                _subscription.ApplyChanges();
+                _subscription.Delete(true);
+                _session?.RemoveSubscription(_subscription);
+                _subscription.Dispose();
+                _subscription = null;
+
+                _logger.LogInformation("Stopped OPC UA subscription and cleared all monitored items.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error while stopping OPC UA subscription.");
+        }
+
+        return Task.CompletedTask;
     }
 }
