@@ -1,4 +1,4 @@
-function Topbar() {
+function Topbar({ isSystemOnline }) {
     return (
         <header className="topbar">
             <div>
@@ -6,9 +6,9 @@ function Topbar() {
                 <p className="topbar-subtitle">Real-time operations dashboard</p>
             </div>
 
-            <div className="topbar-status">
-                <span className="status-dot" />
-                <span>System Online</span>
+            <div className="status-indicator">
+                <span className={`status-dot ${isSystemOnline ? "online" : "offline"}`}></span>
+                <span>{isSystemOnline ? "System Online" : "System Offline"}</span>
             </div>
         </header>
     );

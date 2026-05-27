@@ -6,7 +6,7 @@ import {
   getOpcUaSections,
   getOpcUaTagsBySectionId,
   syncDiscoveredSections,
-// syncDiscoveredTagsForSection,
+  syncDiscoveredTagsForSection,
   updateTagEnabledState,
   updateTagsEnabledStateBySection,
 } from "../services/opcUaDiscoveryService";
@@ -20,6 +20,7 @@ function OpcUaExplorerPage() {
   const [isSyncingSections, setIsSyncingSections] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [tagSearch, setTagSearch] = useState("");
+  const [isSyncingTags, setIsSyncingTags] = useState(false);
 
   useEffect(() => {
     loadSections();
@@ -97,6 +98,26 @@ function OpcUaExplorerPage() {
       setIsSyncingSections(false);
     }
   }
+
+  async function handleSyncTags() {
+  if (!selectedSection) return;
+
+  try {
+    setIsSyncingTags(true);
+    setErrorMessage("");
+
+    await syncDiscoveredTagsForSection(selectedSection.id);
+
+    const refreshedTags = await getOpcUaTagsBySectionId(selectedSection.id);
+    setTags(refreshedTags);
+
+    await loadSections(selectedSection.id);
+  } catch (error) {
+    setErrorMessage(error.message || "Failed to sync discovered tags for this section.");
+  } finally {
+    setIsSyncingTags(false);
+  }
+}
 
   async function handleAllTagsToggle(isEnabled) {
     if (!selectedSection) return;
@@ -288,6 +309,24 @@ function OpcUaExplorerPage() {
                   flexWrap: "wrap",
                 }}
               >
+                <button
+                  type="button"
+                  onClick={handleSyncTags}
+                  disabled={isSyncingTags}
+                  style={{
+                    padding: "10px 14px",
+                    borderRadius: "12px",
+                    border: "1px solid rgba(148,163,184,0.15)",
+                    background: "rgba(59,130,246,0.18)",
+                    color: "#e6edf3",
+                    cursor: isSyncingTags ? "not-allowed" : "pointer",
+                    fontWeight: 600,
+                    opacity: isSyncingTags ? 0.7 : 1,
+                  }}
+                >
+                  {isSyncingTags ? "Syncing Tags..." : "Sync Tags"}
+                </button>
+
                 <button
                   type="button"
                   onClick={() => handleAllTagsToggle(true)}

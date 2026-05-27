@@ -6,6 +6,7 @@ const navItems = [
     { label: "Trends", path: "/trends" },
     { label: "Alerts", path: "/alerts" },
     { label: "OPC UA Explorer", path: "/opcua-explorer" },
+    { label: "Energy Calculation", path: "/energy-calculation" },
 ];
 
 function Sidebar() {
@@ -38,9 +39,21 @@ function Sidebar() {
                 ))}
             </nav>
 
-            <button className="sidebar-logout-button" onClick={handleLogout}>
-                Logout
-            </button>
+            <div className="sidebar-bottom">
+                <NavLink
+                    to="/user"
+                    className={({ isActive }) =>
+                        isActive ? "sidebar-link active" : "sidebar-link"
+                    }
+                >
+                    User Management
+                </NavLink>
+
+                <button className="sidebar-logout-button" onClick={handleLogout}>
+                    Logout
+                </button>
+            </div>
+            
         </aside>
     );
 }

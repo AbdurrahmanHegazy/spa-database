@@ -13,6 +13,7 @@ import ResetPasswordPage from "../pages/ResetPasswordPage";
 import ChangePasswordPage from "../pages/ChangePasswordPage";
 import UserPage from "../pages/UserPage";
 import { isAuthenticated } from "../services/AuthService";
+import EnergyCalculationPage from "../pages/EnergyCalculationPage";
 
 function ProtectedRoute({ children }) {
     if (!isAuthenticated()) {
@@ -70,6 +71,10 @@ const appRouter = createBrowserRouter([
             {
                 path: "opcua-explorer",
                 element: <OpcUaExplorerPage />,
+            },
+            {
+                path: "energy-calculation",
+                element: <EnergyCalculationPage />,
             },
             {
                 path: "user",

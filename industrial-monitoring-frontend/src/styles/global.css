@@ -128,6 +128,20 @@ body {
 		font-weight: 600;
 	}
 
+
+.sidebar {
+    display: flex;
+    flex-direction: column;
+}
+
+.sidebar-bottom {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+
 .layout-main {
 	display: flex;
 	flex-direction: column;
@@ -164,13 +178,22 @@ body {
 }
 
 .status-dot {
-	width: 10px;
-	height: 10px;
-	border-radius: 999px;
-	background: #22c55e;
-	box-shadow: 0 0 10px rgba(34, 197, 94, 0.7);
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 8px;
 }
 
+.status-dot.online {
+    background-color: #22c55e;
+    box-shadow: 0 0 8px #22c55e;
+}
+
+.status-dot.offline {
+    background-color: #ef4444;
+    box-shadow: 0 0 8px #ef4444;
+}
 .layout-content {
 	padding: 28px;
 }
