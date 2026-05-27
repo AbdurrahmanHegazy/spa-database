@@ -1,12 +1,11 @@
-﻿using IndustrialMonitoring.Collector.Configurations;
+﻿using System.IO;
+using System.Text;
+using IndustrialMonitoring.Collector.Configurations;
 using IndustrialMonitoring.Shared.Models;
 using Microsoft.Extensions.Options;
 using Opc.Ua;
 using Opc.Ua.Client;
 using Opc.Ua.Configuration;
-using System.Text;
-using System.IO;
-using System.Globalization;
 
 namespace IndustrialMonitoring.Collector.OpcUa;
 
@@ -14,11 +13,27 @@ public class OpcUaClientService : IOpcUaClient
 {
     private readonly ILogger<OpcUaClientService> _logger;
     private readonly OpcUaSettings _settings;
+
     private Session? _session;
     private Subscription? _subscription;
-    private readonly Dictionary<string, MonitoredItem> _monitoredItems = new();
+    private volatile bool _isSessionHealthy;
 
-    public async Task<DiscoveredOpcUaProject?> DiscoverProjectAsync(string rootNodeId, CancellationToken cancellationToken)
+    private readonly Dictionary<string, MonitoredItem> _monitoredItems = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Action<TagReading>> _subscriptionCallbacks = new(StringComparer.Ordinal);
+
+    private bool IsConnected => _session is { Connected: true } && _isSessionHealthy;
+
+    public OpcUaClientService(
+        IOptions<OpcUaSettings> options,
+        ILogger<OpcUaClientService> logger)
+    {
+        _settings = options.Value;
+        _logger = logger;
+    }
+
+    public async Task<DiscoveredOpcUaProject?> DiscoverProjectAsync(
+        string rootNodeId,
+        CancellationToken cancellationToken)
     {
         if (_session is null)
         {
@@ -55,401 +70,21 @@ public class OpcUaClientService : IOpcUaClient
         return project;
     }
 
-    private async Task DiscoverChildrenRecursiveAsync(
-    Session session,
-    NodeId parentNodeId,
-    DiscoveredOpcUaNode parentNode,
-    int currentDepth,
-    int maxDepth,
-    CancellationToken cancellationToken)
-    {
-        if (currentDepth >= maxDepth)
-        {
-            return;
-        }
-
-        var references = BrowseNode(session, parentNodeId);
-
-        foreach (var reference in references)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
-
-            if (childNodeId is null)
-            {
-                continue;
-            }
-
-            var child = BuildDiscoveredNode(session, childNodeId, currentDepth + 1);
-            parentNode.Children.Add(child);
-
-            await DiscoverChildrenRecursiveAsync(
-                session,
-                childNodeId,
-                child,
-                currentDepth + 1,
-                maxDepth,
-                cancellationToken);
-        }
-    }
-
-    private DiscoveredOpcUaNode BuildDiscoveredNode(Session session, NodeId nodeId, int depth)
-    {
-        var displayName = nodeId.ToString();
-        string? browseName = null;
-        string? nodeClass = null;
-        string? dataType = null;
-
-        try
-        {
-            var node = session.ReadNode(nodeId);
-
-            if (node is not null)
-            {
-                displayName = node.DisplayName?.Text ?? displayName;
-                browseName = node.BrowseName?.Name;
-                nodeClass = node.NodeClass.ToString();
-
-                if (node is VariableNode variableNode && variableNode.DataType is not null)
-                {
-                    dataType = variableNode.DataType.ToString();
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to read node metadata for {NodeId}", nodeId);
-        }
-
-        return new DiscoveredOpcUaNode
-        {
-            NodeId = nodeId.ToString(),
-            BrowseName = browseName,
-            DisplayName = displayName,
-            NodeClass = nodeClass,
-            Depth = depth,
-            Kind = ClassifyNodeKind(displayName, browseName, nodeClass, depth),
-            DataType = dataType,
-            IsSelectable = IsSelectableNode(displayName, browseName, nodeClass, depth),
-            IsEnabled = false
-        };
-    }
-
-    private List<ReferenceDescription> BrowseNode(Session session, NodeId nodeId)
-    {
-        var results = new List<ReferenceDescription>();
-
-        session.Browse(
-            null,
-            null,
-            nodeId,
-            0u,
-            BrowseDirection.Forward,
-            ReferenceTypeIds.HierarchicalReferences,
-            true,
-            (uint)(NodeClass.Object | NodeClass.Variable),
-            out var continuationPoint,
-            out var references);
-
-        if (references is not null)
-        {
-            results.AddRange(references);
-        }
-
-        while (continuationPoint is not null && continuationPoint.Length > 0)
-        {
-            session.BrowseNext(
-                null,
-                false,
-                continuationPoint,
-                out continuationPoint,
-                out var nextReferences);
-
-            if (nextReferences is not null)
-            {
-                results.AddRange(nextReferences);
-            }
-        }
-
-        return results;
-    }
-
-
-    private string ClassifyNodeKind(string displayName, string? browseName, string? nodeClass, int depth)
-    {
-        var display = displayName.ToLowerInvariant();
-        var browse = browseName?.ToLowerInvariant() ?? string.Empty;
-
-        if (depth == 0)
-        {
-            return "project_root";
-        }
-
-        if (display.Contains("icon") || browse.Contains("icon"))
-        {
-            return "metadata";
-        }
-
-        if (depth == 1 && nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            return "section_candidate";
-        }
-
-        if (nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            return "tag_object";
-        }
-
-        if (nodeClass?.Equals("Variable", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            return "tag_field";
-        }
-
-        return "unknown";
-    }
-
-    private bool IsSelectableNode(string displayName, string? browseName, string? nodeClass, int depth)
-    {
-        var display = displayName.ToLowerInvariant();
-        var browse = browseName?.ToLowerInvariant() ?? string.Empty;
-
-        if (display.Contains("icon") || browse.Contains("icon"))
-        {
-            return false;
-        }
-
-        if (depth == 1 && nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            return true;
-        }
-
-        return false;
-    }
-    public OpcUaClientService(
-    IOptions<OpcUaSettings> options,
-    ILogger<OpcUaClientService> logger)
-    {
-        _settings = options.Value;
-        _logger = logger;
-    }
-
-    private void SearchNode(NodeId nodeId, string searchText, int level = 0)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        var references = BrowseAll(nodeId);
-
-        foreach (var reference in references)
-        {
-            var displayName = reference.DisplayName.Text ?? string.Empty;
-            var browseName = reference.BrowseName.Name ?? string.Empty;
-
-            if (displayName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
-                browseName.Contains(searchText, StringComparison.OrdinalIgnoreCase))
-            {
-                Console.WriteLine(
-                    $"MATCH -> DisplayName: {displayName} | BrowseName: {browseName} | NodeId: {reference.NodeId}");
-            }
-
-            try
-            {
-                var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris);
-
-                if (childNodeId != null && level < 8)
-                {
-                    SearchNode(childNodeId, searchText, level + 1);
-                }
-            }
-            catch
-            {
-            }
-        }
-    }
-
-    private void BrowseNode(NodeId nodeId, int level = 0)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        var references = BrowseAll(nodeId);
-
-        foreach (var reference in references)
-        {
-            var indent = new string(' ', level * 2);
-
-            Console.WriteLine(
-                $"{indent}- DisplayName: {reference.DisplayName.Text} | BrowseName: {reference.BrowseName.Name} | NodeId: {reference.NodeId}");
-
-            try
-            {
-                var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris);
-
-                if (childNodeId != null && level < 6)
-                {
-                    BrowseNode(childNodeId, level + 1);
-                }
-            }
-            catch
-            {
-            }
-        }
-    }
-    public Task BrowseNodeAsync(string nodeIdText, CancellationToken cancellationToken)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        var nodeId = NodeId.Parse(nodeIdText);
-
-        Console.WriteLine($"===== OPC UA BROWSE NODE START: {nodeIdText} =====");
-        BrowseNode(nodeId, 0);
-        Console.WriteLine($"===== OPC UA BROWSE NODE END: {nodeIdText} =====");
-
-        return Task.CompletedTask;
-    }
-
-    public Task SearchAsync(string searchText, CancellationToken cancellationToken)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        Console.WriteLine($"===== OPC UA SEARCH START: {searchText} =====");
-        SearchNode(ObjectIds.ObjectsFolder, searchText, 0);
-        Console.WriteLine($"===== OPC UA SEARCH END: {searchText} =====");
-
-        return Task.CompletedTask;
-    }
-    
-
-    public Task BrowseRootAsync(CancellationToken cancellationToken)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        Console.WriteLine("===== OPC UA BROWSE START =====");
-        BrowseNode(ObjectIds.ObjectsFolder, 0);
-        Console.WriteLine("===== OPC UA BROWSE END =====");
-
-        return Task.CompletedTask;
-    }
-
-    public Task<DiscoveredOpcUaSection?> DiscoverSectionAsync(string sectionNodeId, CancellationToken cancellationToken)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        var rootNodeId = NodeId.Parse(sectionNodeId);
-
-        var rootReferences = BrowseAll(rootNodeId);
-        var rootDisplayName = GetNodeDisplayName(rootNodeId);
-
-        var section = new DiscoveredOpcUaSection
-        {
-            Name = rootDisplayName,
-            DisplayName = rootDisplayName,
-            NodeId = sectionNodeId,
-            ChildCount = rootReferences.Count
-        };
-
-        foreach (var reference in rootReferences)
-        {
-            var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris);
-            if (childNodeId is null)
-            {
-                continue;
-            }
-
-            var childReferences = BrowseAll(childNodeId);
-
-            var valueNode = childReferences.FirstOrDefault(x =>
-                string.Equals(x.DisplayName.Text, "valore attuale", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(x.BrowseName.Name, "valore attuale", StringComparison.OrdinalIgnoreCase));
-
-            if (valueNode is null)
-            {
-                continue;
-            }
-
-            section.Tags.Add(new DiscoveredOpcUaTag
-            {
-                TagName = reference.DisplayName.Text ?? reference.BrowseName.Name ?? "Unnamed",
-                DisplayName = reference.DisplayName.Text ?? reference.BrowseName.Name ?? "Unnamed",
-                NodeId = valueNode.NodeId.ToString(),
-                DataType = "Real"
-            });
-        }
-
-        return Task.FromResult<DiscoveredOpcUaSection?>(section);
-    }
-
-    private List<ReferenceDescription> BrowseAll(NodeId nodeId)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        var results = new List<ReferenceDescription>();
-
-        _session.Browse(
-            null,
-            null,
-            nodeId,
-            0u,
-            BrowseDirection.Forward,
-            ReferenceTypeIds.HierarchicalReferences,
-            true,
-            (uint)(NodeClass.Object | NodeClass.Variable),
-            out var continuationPoint,
-            out var references);
-
-        results.AddRange(references);
-
-        while (continuationPoint != null && continuationPoint.Length > 0)
-        {
-            _session.BrowseNext(
-                null,
-                false,
-                continuationPoint,
-                out continuationPoint,
-                out var nextReferences);
-
-            results.AddRange(nextReferences);
-        }
-
-        return results;
-    }
-
-    private string GetNodeDisplayName(NodeId nodeId)
-    {
-        if (_session is null || !_session.Connected)
-        {
-            throw new InvalidOperationException("OPC UA session is not connected.");
-        }
-
-        var node = _session.ReadNode(nodeId);
-        return node?.DisplayName?.Text ?? nodeId.ToString();
-    }
-
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
-        if (_session is { Connected: true })
+        if (_session is not null)
         {
-            return;
+            if (_session.Connected)
+            {
+                var healthy = await CheckConnectionHealthAsync(cancellationToken);
+
+                if (healthy)
+                {
+                    return;
+                }
+            }
+
+            await DisposeSessionAsync();
         }
 
         var config = new ApplicationConfiguration
@@ -519,10 +154,10 @@ public class OpcUaClientService : IOpcUaClient
             var endpoints = await discoveryClient.GetEndpointsAsync(null);
 
             selectedEndpoint = endpoints
-                .Where(e =>
-                    e.EndpointUrl.StartsWith(_settings.EndpointUrl, StringComparison.OrdinalIgnoreCase) &&
-                    e.SecurityMode == MessageSecurityMode.None &&
-                    e.SecurityPolicyUri == SecurityPolicies.None)
+                .Where(endpoint =>
+                    endpoint.EndpointUrl.StartsWith(_settings.EndpointUrl, StringComparison.OrdinalIgnoreCase) &&
+                    endpoint.SecurityMode == MessageSecurityMode.None &&
+                    endpoint.SecurityPolicyUri == SecurityPolicies.None)
                 .FirstOrDefault()
                 ?? throw new Exception("No matching OPC UA endpoint found for Security=None.");
         }
@@ -555,52 +190,179 @@ public class OpcUaClientService : IOpcUaClient
             identity,
             null);
 
-        Console.WriteLine($"Connected to OPC UA endpoint: {selectedEndpoint.EndpointUrl}");
+        _session.KeepAlive += OnSessionKeepAlive;
+        _isSessionHealthy = true;
+
+        _logger.LogInformation(
+            "Connected to OPC UA endpoint: {EndpointUrl}",
+            selectedEndpoint.EndpointUrl);
     }
-    public Task<TagReading?> ReadTagAsync(string tagName, CancellationToken cancellationToken)
+
+    public async Task<bool> CheckConnectionHealthAsync(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (_session is null || !_session.Connected)
         {
-            throw new InvalidOperationException("OPC UA session is not connected.");
+            _isSessionHealthy = false;
+            return false;
         }
 
         try
         {
+            var dataValue = _session.ReadValue(VariableIds.Server_ServerStatus_State);
+
+            var isHealthy = dataValue is not null &&
+                            StatusCode.IsGood(dataValue.StatusCode) &&
+                            dataValue.Value is not null;
+
+            _isSessionHealthy = isHealthy;
+
+            if (!isHealthy)
+            {
+                _logger.LogWarning(
+                    "OPC UA health check failed. StatusCode: {StatusCode}",
+                    dataValue?.StatusCode);
+            }
+
+            return isHealthy;
+        }
+        catch (Exception ex)
+        {
+            _isSessionHealthy = false;
+
+            _logger.LogWarning(
+                ex,
+                "OPC UA health check threw an exception. Session will be treated as unhealthy.");
+
+            return false;
+        }
+    }
+
+    public async Task<TagReading?> ReadTagAsync(string tagName, CancellationToken cancellationToken)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+
+        try
+        {
             var nodeId = NodeId.Parse(tagName);
-            var dataValue = _session.ReadValue(nodeId);
+            var dataValue = _session!.ReadValue(nodeId);
 
             var reading = new TagReading
             {
                 TagName = tagName,
                 Value = dataValue.Value?.ToString() ?? "null",
-                Timestamp = dataValue.SourceTimestamp == DateTime.MinValue
-                    ? DateTime.UtcNow
-                    : dataValue.SourceTimestamp.ToUniversalTime(),
-                Quality = StatusCode.IsGood(dataValue.StatusCode) ? "Good" : dataValue.StatusCode.ToString(),
+                Timestamp = NormalizeToUtc(dataValue.SourceTimestamp, dataValue.ServerTimestamp),
+                Quality = StatusCode.IsGood(dataValue.StatusCode)
+                    ? "Good"
+                    : dataValue.StatusCode.ToString(),
                 Source = "OPC UA"
             };
 
-            return Task.FromResult<TagReading?>(reading);
+            return reading;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Failed to read OPC UA tag '{tagName}': {ex.Message}");
-            return Task.FromResult<TagReading?>(null);
+            _isSessionHealthy = false;
+            _logger.LogWarning(ex, "Failed to read OPC UA tag '{TagName}'", tagName);
+            return null;
         }
     }
 
-    public Task AddTagSubscriptionAsync(string tagNodeId,
-    Action<TagReading> onValueChanged,
-    CancellationToken cancellationToken)
+    public async Task BrowseRootAsync(CancellationToken cancellationToken)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+
+        Console.WriteLine("===== OPC UA BROWSE START =====");
+        BrowseNode(ObjectIds.ObjectsFolder, 0);
+        Console.WriteLine("===== OPC UA BROWSE END =====");
+    }
+
+    public async Task SearchAsync(string searchText, CancellationToken cancellationToken)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+
+        Console.WriteLine($"===== OPC UA SEARCH START: {searchText} =====");
+        SearchNode(ObjectIds.ObjectsFolder, searchText, 0);
+        Console.WriteLine($"===== OPC UA SEARCH END: {searchText} =====");
+    }
+
+    public async Task BrowseNodeAsync(string nodeIdText, CancellationToken cancellationToken)
+    {
+        await EnsureConnectedAsync(cancellationToken);
+
+        var nodeId = NodeId.Parse(nodeIdText);
+
+        Console.WriteLine($"===== OPC UA BROWSE NODE START: {nodeIdText} =====");
+        BrowseNode(nodeId, 0);
+        Console.WriteLine($"===== OPC UA BROWSE NODE END: {nodeIdText} =====");
+    }
+
+    public Task<DiscoveredOpcUaSection?> DiscoverSectionAsync(
+        string sectionNodeId,
+        CancellationToken cancellationToken)
     {
         if (_session is null || !_session.Connected)
         {
             throw new InvalidOperationException("OPC UA session is not connected.");
         }
 
+        var rootNodeId = NodeId.Parse(sectionNodeId);
+
+        var rootReferences = BrowseAll(rootNodeId);
+        var rootDisplayName = GetNodeDisplayName(rootNodeId);
+
+        var section = new DiscoveredOpcUaSection
+        {
+            Name = rootDisplayName,
+            DisplayName = rootDisplayName,
+            NodeId = sectionNodeId,
+            ChildCount = rootReferences.Count
+        };
+
+        foreach (var reference in rootReferences)
+        {
+            var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris);
+
+            if (childNodeId is null)
+            {
+                continue;
+            }
+
+            var childReferences = BrowseAll(childNodeId);
+
+            var valueNode = childReferences.FirstOrDefault(node =>
+                string.Equals(node.DisplayName.Text, "valore attuale", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(node.BrowseName.Name, "valore attuale", StringComparison.OrdinalIgnoreCase));
+
+            if (valueNode is null)
+            {
+                continue;
+            }
+
+            section.Tags.Add(new DiscoveredOpcUaTag
+            {
+                TagName = reference.DisplayName.Text ?? reference.BrowseName.Name ?? "Unnamed",
+                DisplayName = reference.DisplayName.Text ?? reference.BrowseName.Name ?? "Unnamed",
+                NodeId = valueNode.NodeId.ToString(),
+                DataType = "Real"
+            });
+        }
+
+        return Task.FromResult<DiscoveredOpcUaSection?>(section);
+    }
+
+    public async Task AddTagSubscriptionAsync(
+        string tagNodeId,
+        Action<TagReading> onValueChanged,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        await EnsureConnectedAsync(cancellationToken);
+
         if (_subscription is null)
         {
-            _subscription = new Subscription(_session.DefaultSubscription)
+            _subscription = new Subscription(_session!.DefaultSubscription)
             {
                 DisplayName = "EnabledTagsSubscription",
                 PublishingInterval = 1000,
@@ -621,7 +383,7 @@ public class OpcUaClientService : IOpcUaClient
                 "Subscription already exists for tag: {TagNodeId}",
                 tagNodeId);
 
-            return Task.CompletedTask;
+            return;
         }
 
         var nodeId = NodeId.Parse(tagNodeId);
@@ -642,34 +404,11 @@ public class OpcUaClientService : IOpcUaClient
             {
                 foreach (var value in monitoredItem.DequeueValues())
                 {
-                    var rawTimestamp = value.SourceTimestamp != DateTime.MinValue
-                        ? value.SourceTimestamp
-                        : value.ServerTimestamp;
-
-                    DateTime utcTimestamp;
-
-                    if (rawTimestamp == DateTime.MinValue)
-                    {
-                        utcTimestamp = DateTime.UtcNow;
-                    }
-                    else if (rawTimestamp.Kind == DateTimeKind.Utc)
-                    {
-                        utcTimestamp = rawTimestamp;
-                    }
-                    else if (rawTimestamp.Kind == DateTimeKind.Local)
-                    {
-                        utcTimestamp = rawTimestamp.ToUniversalTime();
-                    }
-                    else
-                    {
-                        utcTimestamp = DateTime.SpecifyKind(rawTimestamp, DateTimeKind.Utc);
-                    }
-
                     var reading = new TagReading
                     {
                         TagName = tagNodeId,
                         Value = value.Value?.ToString() ?? "null",
-                        Timestamp = utcTimestamp,
+                        Timestamp = NormalizeToUtc(value.SourceTimestamp, value.ServerTimestamp),
                         Quality = StatusCode.IsGood(value.StatusCode)
                             ? "Good"
                             : value.StatusCode.ToString(),
@@ -687,6 +426,7 @@ public class OpcUaClientService : IOpcUaClient
             }
             catch (Exception ex)
             {
+                _isSessionHealthy = false;
                 _logger.LogError(
                     ex,
                     "Error while handling OPC UA subscription notification for tag: {TagNodeId}",
@@ -698,17 +438,19 @@ public class OpcUaClientService : IOpcUaClient
         _subscription.ApplyChanges();
 
         _monitoredItems[tagNodeId] = monitoredItem;
+        _subscriptionCallbacks[tagNodeId] = onValueChanged;
 
         _logger.LogInformation(
             "Started OPC UA monitored item for tag: {TagNodeId}",
             tagNodeId);
-
-        return Task.CompletedTask;
     }
+
     public Task RemoveTagSubscriptionAsync(
-    string tagNodeId,
-    CancellationToken cancellationToken)
+        string tagNodeId,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         try
         {
             if (_subscription is null)
@@ -729,6 +471,7 @@ public class OpcUaClientService : IOpcUaClient
             _subscription.ApplyChanges();
 
             _monitoredItems.Remove(tagNodeId);
+            _subscriptionCallbacks.Remove(tagNodeId);
 
             _logger.LogInformation(
                 "Removed OPC UA monitored item for tag: {TagNodeId}",
@@ -741,7 +484,8 @@ public class OpcUaClientService : IOpcUaClient
                 _subscription.Dispose();
                 _subscription = null;
 
-                _logger.LogInformation("Removed last monitored item and disposed shared OPC UA subscription.");
+                _logger.LogInformation(
+                    "Removed last monitored item and disposed shared OPC UA subscription.");
             }
         }
         catch (Exception ex)
@@ -772,6 +516,7 @@ public class OpcUaClientService : IOpcUaClient
                 }
 
                 _monitoredItems.Clear();
+                _subscriptionCallbacks.Clear();
 
                 _subscription.ApplyChanges();
                 _subscription.Delete(true);
@@ -779,8 +524,11 @@ public class OpcUaClientService : IOpcUaClient
                 _subscription.Dispose();
                 _subscription = null;
 
-                _logger.LogInformation("Stopped OPC UA subscription and cleared all monitored items.");
+                _logger.LogInformation(
+                    "Stopped OPC UA subscription and cleared all monitored items.");
             }
+
+            _isSessionHealthy = false;
         }
         catch (Exception ex)
         {
@@ -788,5 +536,431 @@ public class OpcUaClientService : IOpcUaClient
         }
 
         return Task.CompletedTask;
+    }
+
+    private async Task EnsureConnectedAsync(CancellationToken cancellationToken)
+    {
+        var isHealthy = await CheckConnectionHealthAsync(cancellationToken);
+
+        if (isHealthy)
+        {
+            return;
+        }
+
+        _logger.LogWarning("OPC UA session is disconnected or unhealthy. Reconnecting...");
+
+        await ConnectAsync(cancellationToken);
+        await RestoreSubscriptionsAsync(cancellationToken);
+
+        var restoredHealthy = await CheckConnectionHealthAsync(cancellationToken);
+
+        if (!restoredHealthy)
+        {
+            throw new InvalidOperationException("OPC UA reconnect completed but health check is still failing.");
+        }
+
+        _logger.LogInformation("OPC UA reconnect and subscription restore completed.");
+    }
+
+    private async Task RestoreSubscriptionsAsync(CancellationToken cancellationToken)
+    {
+        if (!(_session is { Connected: true }))
+        {
+            throw new InvalidOperationException(
+                "Cannot restore OPC UA subscriptions because session is not connected.");
+        }
+
+        var savedCallbacks = _subscriptionCallbacks.ToDictionary(
+            entry => entry.Key,
+            entry => entry.Value,
+            StringComparer.Ordinal);
+
+        _monitoredItems.Clear();
+
+        if (_subscription is not null)
+        {
+            try
+            {
+                _subscription.Delete(true);
+                _session.RemoveSubscription(_subscription);
+                _subscription.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error while disposing old OPC UA subscription during restore.");
+            }
+
+            _subscription = null;
+        }
+
+        foreach (var entry in savedCallbacks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            await AddTagSubscriptionAsync(
+                entry.Key,
+                entry.Value,
+                cancellationToken);
+        }
+
+        _logger.LogInformation(
+            "Restored OPC UA monitored items after reconnect. Count: {Count}",
+            savedCallbacks.Count);
+    }
+
+    private void OnSessionKeepAlive(ISession session, KeepAliveEventArgs e)
+    {
+        if (ServiceResult.IsGood(e.Status))
+        {
+            _isSessionHealthy = true;
+            return;
+        }
+
+        _isSessionHealthy = false;
+
+        _logger.LogWarning(
+            "OPC UA keepalive reported unhealthy session. Status: {Status}",
+            e.Status);
+    }
+
+    private async Task DisposeSessionAsync()
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _session.KeepAlive -= OnSessionKeepAlive;
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            _session.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error while disposing OPC UA session.");
+        }
+
+        _session = null;
+        _isSessionHealthy = false;
+
+        await Task.CompletedTask;
+    }
+
+    private async Task DiscoverChildrenRecursiveAsync(
+        Session session,
+        NodeId parentNodeId,
+        DiscoveredOpcUaNode parentNode,
+        int currentDepth,
+        int maxDepth,
+        CancellationToken cancellationToken)
+    {
+        if (currentDepth >= maxDepth)
+        {
+            return;
+        }
+
+        var references = BrowseNode(session, parentNodeId);
+
+        foreach (var reference in references)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
+
+            if (childNodeId is null)
+            {
+                continue;
+            }
+
+            var child = BuildDiscoveredNode(session, childNodeId, currentDepth + 1);
+            parentNode.Children.Add(child);
+
+            await DiscoverChildrenRecursiveAsync(
+                session,
+                childNodeId,
+                child,
+                currentDepth + 1,
+                maxDepth,
+                cancellationToken);
+        }
+    }
+
+    private List<ReferenceDescription> BrowseNode(Session session, NodeId nodeId)
+    {
+        var results = new List<ReferenceDescription>();
+
+        session.Browse(
+            null,
+            null,
+            nodeId,
+            0u,
+            BrowseDirection.Forward,
+            ReferenceTypeIds.HierarchicalReferences,
+            true,
+            (uint)(NodeClass.Object | NodeClass.Variable),
+            out var continuationPoint,
+            out var references);
+
+        if (references is not null)
+        {
+            results.AddRange(references);
+        }
+
+        while (continuationPoint is not null && continuationPoint.Length > 0)
+        {
+            session.BrowseNext(
+                null,
+                false,
+                continuationPoint,
+                out continuationPoint,
+                out var nextReferences);
+
+            if (nextReferences is not null)
+            {
+                results.AddRange(nextReferences);
+            }
+        }
+
+        return results;
+    }
+
+    private List<ReferenceDescription> BrowseAll(NodeId nodeId)
+    {
+        if (_session is null || !_session.Connected)
+        {
+            throw new InvalidOperationException("OPC UA session is not connected.");
+        }
+
+        var results = new List<ReferenceDescription>();
+
+        _session.Browse(
+            null,
+            null,
+            nodeId,
+            0u,
+            BrowseDirection.Forward,
+            ReferenceTypeIds.HierarchicalReferences,
+            true,
+            (uint)(NodeClass.Object | NodeClass.Variable),
+            out var continuationPoint,
+            out var references);
+
+        results.AddRange(references);
+
+        while (continuationPoint != null && continuationPoint.Length > 0)
+        {
+            _session.BrowseNext(
+                null,
+                false,
+                continuationPoint,
+                out continuationPoint,
+                out var nextReferences);
+
+            results.AddRange(nextReferences);
+        }
+
+        return results;
+    }
+
+    private string GetNodeDisplayName(NodeId nodeId)
+    {
+        if (_session is null || !_session.Connected)
+        {
+            throw new InvalidOperationException("OPC UA session is not connected.");
+        }
+
+        var node = _session.ReadNode(nodeId);
+        return node?.DisplayName?.Text ?? nodeId.ToString();
+    }
+
+    private void SearchNode(NodeId nodeId, string searchText, int level = 0)
+    {
+        if (_session is null || !_session.Connected)
+        {
+            throw new InvalidOperationException("OPC UA session is not connected.");
+        }
+
+        var references = BrowseAll(nodeId);
+
+        foreach (var reference in references)
+        {
+            var displayName = reference.DisplayName.Text ?? string.Empty;
+            var browseName = reference.BrowseName.Name ?? string.Empty;
+
+            if (displayName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
+                browseName.Contains(searchText, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine(
+                    $"MATCH -> DisplayName: {displayName} | BrowseName: {browseName} | NodeId: {reference.NodeId}");
+            }
+
+            try
+            {
+                var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris);
+
+                if (childNodeId != null && level < 8)
+                {
+                    SearchNode(childNodeId, searchText, level + 1);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void BrowseNode(NodeId nodeId, int level = 0)
+    {
+        if (_session is null || !_session.Connected)
+        {
+            throw new InvalidOperationException("OPC UA session is not connected.");
+        }
+
+        var references = BrowseAll(nodeId);
+
+        foreach (var reference in references)
+        {
+            var indent = new string(' ', level * 2);
+
+            Console.WriteLine(
+                $"{indent}- DisplayName: {reference.DisplayName.Text} | BrowseName: {reference.BrowseName.Name} | NodeId: {reference.NodeId}");
+
+            try
+            {
+                var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris);
+
+                if (childNodeId != null && level < 6)
+                {
+                    BrowseNode(childNodeId, level + 1);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private DiscoveredOpcUaNode BuildDiscoveredNode(Session session, NodeId nodeId, int depth)
+    {
+        var displayName = nodeId.ToString();
+        string? browseName = null;
+        string? nodeClass = null;
+        string? dataType = null;
+
+        try
+        {
+            var node = session.ReadNode(nodeId);
+
+            if (node is not null)
+            {
+                displayName = node.DisplayName?.Text ?? displayName;
+                browseName = node.BrowseName?.Name;
+                nodeClass = node.NodeClass.ToString();
+
+                if (node is VariableNode variableNode && variableNode.DataType is not null)
+                {
+                    dataType = variableNode.DataType.ToString();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to read node metadata for {NodeId}", nodeId);
+        }
+
+        return new DiscoveredOpcUaNode
+        {
+            NodeId = nodeId.ToString(),
+            BrowseName = browseName,
+            DisplayName = displayName,
+            NodeClass = nodeClass,
+            Depth = depth,
+            Kind = ClassifyNodeKind(displayName, browseName, nodeClass, depth),
+            DataType = dataType,
+            IsSelectable = IsSelectableNode(displayName, browseName, nodeClass, depth),
+            IsEnabled = false
+        };
+    }
+
+    private static DateTime NormalizeToUtc(DateTime sourceTimestamp, DateTime serverTimestamp)
+    {
+        var rawTimestamp = sourceTimestamp != DateTime.MinValue
+            ? sourceTimestamp
+            : serverTimestamp;
+
+        if (rawTimestamp == DateTime.MinValue)
+        {
+            return DateTime.UtcNow;
+        }
+
+        if (rawTimestamp.Kind == DateTimeKind.Utc)
+        {
+            return rawTimestamp;
+        }
+
+        if (rawTimestamp.Kind == DateTimeKind.Local)
+        {
+            return rawTimestamp.ToUniversalTime();
+        }
+
+        return DateTime.SpecifyKind(rawTimestamp, DateTimeKind.Utc);
+    }
+
+    private string ClassifyNodeKind(string displayName, string? browseName, string? nodeClass, int depth)
+    {
+        var display = displayName.ToLowerInvariant();
+        var browse = browseName?.ToLowerInvariant() ?? string.Empty;
+
+        if (depth == 0)
+        {
+            return "project_root";
+        }
+
+        if (display.Contains("icon") || browse.Contains("icon"))
+        {
+            return "metadata";
+        }
+
+        if (depth == 1 && nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return "section_candidate";
+        }
+
+        if (nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return "tag_object";
+        }
+
+        if (nodeClass?.Equals("Variable", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return "tag_field";
+        }
+
+        return "unknown";
+    }
+
+    private bool IsSelectableNode(string displayName, string? browseName, string? nodeClass, int depth)
+    {
+        var display = displayName.ToLowerInvariant();
+        var browse = browseName?.ToLowerInvariant() ?? string.Empty;
+
+        if (display.Contains("icon") || browse.Contains("icon"))
+        {
+            return false;
+        }
+
+        if (depth == 1 && nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return true;
+        }
+
+        return false;
     }
 }

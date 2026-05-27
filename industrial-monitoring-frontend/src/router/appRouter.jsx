@@ -15,8 +15,6 @@ import UserPage from "../pages/UserPage";
 import { isAuthenticated } from "../services/AuthService";
 import EnergyCalculationPage from "../pages/EnergyCalculationPage";
 
-111111111111111111
-
 function ProtectedRoute({ children }) {
     if (!isAuthenticated()) {
         return <Navigate to="/login" replace />;

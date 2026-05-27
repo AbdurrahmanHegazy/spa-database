@@ -23,5 +23,7 @@ public interface IOpcUaClient
 
     IReadOnlyCollection<string> GetSubscribedTagNodeIds();
 
+    Task<bool> CheckConnectionHealthAsync(CancellationToken cancellationToken);
+
     Task StopSubscriptionAsync(CancellationToken cancellationToken);
 }

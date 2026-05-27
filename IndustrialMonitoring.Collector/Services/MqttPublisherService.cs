@@ -11,8 +11,8 @@ public class MqttPublisherService : IMqttPublisherService
 {
     private readonly MqttSettings _mqttSettings;
     private readonly ILogger<MqttPublisherService> _logger;
-
     private readonly IMqttClient _client;
+    private readonly MqttClientOptions _clientOptions;
     private readonly SemaphoreSlim _publishLock = new(1, 1);
 
     public MqttPublisherService(
@@ -24,22 +24,24 @@ public class MqttPublisherService : IMqttPublisherService
 
         var factory = new MqttClientFactory();
         _client = factory.CreateMqttClient();
+
+        _clientOptions = new MqttClientOptionsBuilder()
+            .WithTcpServer(_mqttSettings.BrokerHost, _mqttSettings.BrokerPort)
+            .WithClientId(_mqttSettings.ClientId)
+            .Build();
     }
 
     public async Task PublishAsync(TagReading reading, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         await _publishLock.WaitAsync(cancellationToken);
 
         try
         {
             if (!_client.IsConnected)
             {
-                var options = new MqttClientOptionsBuilder()
-                    .WithTcpServer(_mqttSettings.BrokerHost, _mqttSettings.BrokerPort)
-                    .WithClientId(_mqttSettings.ClientId)
-                    .Build();
-
-                await _client.ConnectAsync(options, cancellationToken);
+                await _client.ConnectAsync(_clientOptions, cancellationToken);
 
                 _logger.LogInformation(
                     "Connected MQTT publisher client to broker at {Host}:{Port}",
