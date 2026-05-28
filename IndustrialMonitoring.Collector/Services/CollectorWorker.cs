@@ -38,71 +38,110 @@ public class CollectorWorker : BackgroundService
         _logger.LogInformation("Dynamic subscription worker started.");
 
         var subscriptionCallback = CreateSubscriptionCallback(stoppingToken);
+        var consecutiveFailureCount = 0;
 
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                stoppingToken.ThrowIfCancellationRequested();
+                var cycleSucceeded = false;
 
-                var isHealthy = await _opcUaClient.CheckConnectionHealthAsync(stoppingToken);
-
-                if (!isHealthy)
-                {
-                    _logger.LogWarning("OPC UA health check failed in worker loop. Reconnect will be attempted.");
-                    await _opcUaClient.ConnectAsync(stoppingToken);
-                }
-
-                var enabledTagNodeIds =
-                    await _enabledTagsProvider.GetEnabledTagNodeIdsAsync(stoppingToken);
-
-                var subscribedTagNodeIds = _opcUaClient.GetSubscribedTagNodeIds();
-
-                var enabledSet = enabledTagNodeIds.ToHashSet(StringComparer.Ordinal);
-                var subscribedSet = subscribedTagNodeIds.ToHashSet(StringComparer.Ordinal);
-
-                var tagsToAdd = enabledSet.Except(subscribedSet).ToList();
-                var tagsToRemove = subscribedSet.Except(enabledSet).ToList();
-
-                if (tagsToAdd.Count > 0 || tagsToRemove.Count > 0)
-                {
-                    _logger.LogInformation(
-                        "Subscription reconciliation -> Enabled: {EnabledCount}, Subscribed: {SubscribedCount}, ToAdd: {ToAddCount}, ToRemove: {ToRemoveCount}",
-                        enabledSet.Count,
-                        subscribedSet.Count,
-                        tagsToAdd.Count,
-                        tagsToRemove.Count);
-                }
-
-                foreach (var tagNodeId in tagsToAdd)
+                try
                 {
                     stoppingToken.ThrowIfCancellationRequested();
 
-                    _logger.LogInformation(
-                        "Adding subscription for enabled tag: {TagNodeId}",
-                        tagNodeId);
+                    var isHealthy = await _opcUaClient.CheckConnectionHealthAsync(stoppingToken);
 
-                    await _opcUaClient.AddTagSubscriptionAsync(
-                        tagNodeId,
-                        subscriptionCallback,
-                        stoppingToken);
+                    if (!isHealthy)
+                    {
+                        _logger.LogWarning("OPC UA health check failed in worker loop. Reconnect will be attempted.");
+                        await _opcUaClient.ConnectAsync(stoppingToken);
+                    }
+
+                    var enabledTagNodeIds =
+                        await _enabledTagsProvider.GetEnabledTagNodeIdsAsync(stoppingToken);
+
+                    var subscribedTagNodeIds = _opcUaClient.GetSubscribedTagNodeIds();
+
+                    var enabledSet = enabledTagNodeIds.ToHashSet(StringComparer.Ordinal);
+                    var subscribedSet = subscribedTagNodeIds.ToHashSet(StringComparer.Ordinal);
+
+                    var tagsToAdd = enabledSet.Except(subscribedSet).ToList();
+                    var tagsToRemove = subscribedSet.Except(enabledSet).ToList();
+
+                    if (tagsToAdd.Count > 0 || tagsToRemove.Count > 0)
+                    {
+                        _logger.LogInformation(
+                            "Subscription reconciliation -> Enabled: {EnabledCount}, Subscribed: {SubscribedCount}, ToAdd: {ToAddCount}, ToRemove: {ToRemoveCount}",
+                            enabledSet.Count,
+                            subscribedSet.Count,
+                            tagsToAdd.Count,
+                            tagsToRemove.Count);
+                    }
+
+                    foreach (var tagNodeId in tagsToAdd)
+                    {
+                        stoppingToken.ThrowIfCancellationRequested();
+
+                        _logger.LogInformation(
+                            "Adding subscription for enabled tag: {TagNodeId}",
+                            tagNodeId);
+
+                        await _opcUaClient.AddTagSubscriptionAsync(
+                            tagNodeId,
+                            subscriptionCallback,
+                            stoppingToken);
+                    }
+
+                    foreach (var tagNodeId in tagsToRemove)
+                    {
+                        stoppingToken.ThrowIfCancellationRequested();
+
+                        _logger.LogInformation(
+                            "Removing subscription for disabled tag: {TagNodeId}",
+                            tagNodeId);
+
+                        await _opcUaClient.RemoveTagSubscriptionAsync(
+                            tagNodeId,
+                            stoppingToken);
+                    }
+
+                    cycleSucceeded = true;
+
+                    if (consecutiveFailureCount > 0)
+                    {
+                        _logger.LogInformation(
+                            "Dynamic subscription worker recovered after {FailureCount} failed cycle(s).",
+                            consecutiveFailureCount);
+                    }
+
+                    consecutiveFailureCount = 0;
                 }
-
-                foreach (var tagNodeId in tagsToRemove)
+                catch (OperationCanceledException)
                 {
-                    stoppingToken.ThrowIfCancellationRequested();
-
-                    _logger.LogInformation(
-                        "Removing subscription for disabled tag: {TagNodeId}",
-                        tagNodeId);
-
-                    await _opcUaClient.RemoveTagSubscriptionAsync(
-                        tagNodeId,
-                        stoppingToken);
+                    throw;
                 }
+                catch (Exception ex)
+                {
+                    consecutiveFailureCount++;
+
+                    _logger.LogError(
+                        ex,
+                        "Error in dynamic subscription worker loop. Consecutive failures: {FailureCount}. The worker will retry.",
+                        consecutiveFailureCount);
+                }
+
+                var delaySeconds = CalculateDelaySeconds(
+                    cycleSucceeded,
+                    consecutiveFailureCount,
+                    _collectorSettings.ReadIntervalSeconds);
+
+                _logger.LogInformation(
+                    "Dynamic subscription worker waiting {DelaySeconds} second(s) before next cycle.",
+                    delaySeconds);
 
                 await Task.Delay(
-                    TimeSpan.FromSeconds(_collectorSettings.ReadIntervalSeconds),
+                    TimeSpan.FromSeconds(delaySeconds),
                     stoppingToken);
             }
         }
@@ -112,9 +151,33 @@ public class CollectorWorker : BackgroundService
         }
         finally
         {
-            await _opcUaClient.StopSubscriptionAsync(stoppingToken);
+            try
+            {
+                await _opcUaClient.StopSubscriptionAsync(stoppingToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error while stopping OPC UA subscriptions during worker shutdown.");
+            }
+
             _logger.LogInformation("Dynamic subscription worker stopped.");
         }
+    }
+
+    private static int CalculateDelaySeconds(
+        bool cycleSucceeded,
+        int consecutiveFailureCount,
+        int normalDelaySeconds)
+    {
+        if (cycleSucceeded || consecutiveFailureCount <= 0)
+        {
+            return Math.Max(1, normalDelaySeconds);
+        }
+
+        var retryDelays = new[] { 2, 5, 10, 15, 20, 30 };
+        var index = Math.Min(consecutiveFailureCount - 1, retryDelays.Length - 1);
+
+        return retryDelays[index];
     }
 
     private Action<TagReading> CreateSubscriptionCallback(CancellationToken stoppingToken)

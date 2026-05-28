@@ -191,13 +191,62 @@ public class OpcUaClientService : IOpcUaClient
             null);
 
         _session.KeepAlive += OnSessionKeepAlive;
-        _isSessionHealthy = true;
+        _isSessionHealthy = false;
 
         _logger.LogInformation(
             "Connected to OPC UA endpoint: {EndpointUrl}",
             selectedEndpoint.EndpointUrl);
+
+        var stabilized = await WaitForStableConnectionAsync(cancellationToken);
+
+        if (!stabilized)
+        {
+            await DisposeSessionAsync();
+
+            throw new InvalidOperationException(
+                "OPC UA session connected but did not become stable within the allowed time.");
+        }
+
+        _logger.LogInformation("OPC UA connection stabilization completed successfully.");
+        if (_subscriptionCallbacks.Count > 0)
+        {
+            await RestoreSubscriptionsAsync(cancellationToken);
+
+            _logger.LogInformation(
+                "OPC UA subscriptions restored after reconnect. Count: {Count}",
+                _subscriptionCallbacks.Count);
+        }
     }
 
+
+    private async Task<bool> WaitForStableConnectionAsync(CancellationToken cancellationToken)
+    {
+        var delaysMs = new[] { 1000, 2000, 3000 };
+
+        foreach (var delayMs in delaysMs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            await Task.Delay(delayMs, cancellationToken);
+
+            var isHealthy = await CheckConnectionHealthAsync(cancellationToken);
+
+            if (isHealthy)
+            {
+                _logger.LogInformation(
+                    "OPC UA connection became stable after waiting {DelayMs} ms.",
+                    delayMs);
+
+                return true;
+            }
+
+            _logger.LogWarning(
+                "OPC UA connection is not stable yet after waiting {DelayMs} ms.",
+                delayMs);
+        }
+
+        return false;
+    }
     public async Task<bool> CheckConnectionHealthAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -510,29 +559,69 @@ public class OpcUaClientService : IOpcUaClient
         {
             if (_subscription is not null)
             {
-                foreach (var monitoredItem in _monitoredItems.Values)
+                try
                 {
-                    _subscription.RemoveItem(monitoredItem);
+                    foreach (var monitoredItem in _monitoredItems.Values)
+                    {
+                        _subscription.RemoveItem(monitoredItem);
+                    }
+
+                    _subscription.ApplyChanges();
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    _logger.LogWarning(ex, "OPC UA subscription was already disposed during stop.");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Error while removing OPC UA monitored items during stop.");
                 }
 
-                _monitoredItems.Clear();
-                _subscriptionCallbacks.Clear();
+                try
+                {
+                    _subscription.Delete(true);
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    _logger.LogWarning(ex, "OPC UA subscription was already disposed before delete.");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Error while deleting OPC UA subscription.");
+                }
 
-                _subscription.ApplyChanges();
-                _subscription.Delete(true);
-                _session?.RemoveSubscription(_subscription);
-                _subscription.Dispose();
+                try
+                {
+                    _session?.RemoveSubscription(_subscription);
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    _logger.LogWarning(ex, "OPC UA session was already disposed before removing subscription.");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Error while removing OPC UA subscription from session.");
+                }
+
+                try
+                {
+                    _subscription.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Error while disposing OPC UA subscription.");
+                }
+
                 _subscription = null;
-
-                _logger.LogInformation(
-                    "Stopped OPC UA subscription and cleared all monitored items.");
             }
 
+            _monitoredItems.Clear();
+            _subscriptionCallbacks.Clear();
             _isSessionHealthy = false;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Error while stopping OPC UA subscription.");
+            _logger.LogWarning(ex, "Unexpected error while stopping OPC UA subscription.");
         }
 
         return Task.CompletedTask;
@@ -550,7 +639,6 @@ public class OpcUaClientService : IOpcUaClient
         _logger.LogWarning("OPC UA session is disconnected or unhealthy. Reconnecting...");
 
         await ConnectAsync(cancellationToken);
-        await RestoreSubscriptionsAsync(cancellationToken);
 
         var restoredHealthy = await CheckConnectionHealthAsync(cancellationToken);
 
@@ -559,7 +647,7 @@ public class OpcUaClientService : IOpcUaClient
             throw new InvalidOperationException("OPC UA reconnect completed but health check is still failing.");
         }
 
-        _logger.LogInformation("OPC UA reconnect and subscription restore completed.");
+        _logger.LogInformation("OPC UA reconnect completed successfully.");
     }
 
     private async Task RestoreSubscriptionsAsync(CancellationToken cancellationToken)
@@ -612,15 +700,23 @@ public class OpcUaClientService : IOpcUaClient
     {
         if (ServiceResult.IsGood(e.Status))
         {
+            if (!_isSessionHealthy)
+            {
+                _logger.LogInformation("OPC UA keepalive reported healthy session again.");
+            }
+
             _isSessionHealthy = true;
             return;
         }
 
-        _isSessionHealthy = false;
+        if (_isSessionHealthy)
+        {
+            _logger.LogWarning(
+                "OPC UA keepalive reported unhealthy session. Status: {Status}",
+                e.Status);
+        }
 
-        _logger.LogWarning(
-            "OPC UA keepalive reported unhealthy session. Status: {Status}",
-            e.Status);
+        _isSessionHealthy = false;
     }
 
     private async Task DisposeSessionAsync()
