@@ -1,4 +1,5 @@
-using IndustrialMonitoring.Api.Services;
+using IndustrialMonitoring.Api.Services.Implementations;
+using IndustrialMonitoring.Api.Services.Interfaces;
 using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);

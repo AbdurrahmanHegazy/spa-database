@@ -29,16 +29,32 @@ function DashboardPage() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
+  const [lastRefreshAt, setLastRefreshAt] = useState("");
 
   useEffect(() => {
-    async function loadDashboard() {
+    let isMounted = true;
+    let timeoutId;
+
+    async function loadDashboard(showLoader = false) {
       try {
-        setIsLoading(true);
-        setErrorMessage("");
+        if (showLoader && isMounted) {
+          setIsLoading(true);
+        }
+
+        if (isMounted) {
+          setErrorMessage("");
+        }
 
         const data = await getDashboardData();
+
+        if (!isMounted) {
+          return;
+        }
+
         setDashboardData(data);
 
+        setLastRefreshAt(new Date().toLocaleTimeString());
+        
         const savedTagId = localStorage.getItem("dashboardTrendTag");
         const savedTagLabel = localStorage.getItem("dashboardTrendTagLabel");
         const savedTimeRange =
@@ -50,19 +66,56 @@ function DashboardPage() {
             timeRange: savedTimeRange,
           });
 
+          if (!isMounted) {
+            return;
+          }
+
           setTrendSnapshot({
             chartPoints: trendData.chartPoints ?? [],
             selectedTagLabel: savedTagLabel || savedTagId,
           });
+        } else {
+          setTrendSnapshot({
+            chartPoints: [],
+            selectedTagLabel: "",
+          });
         }
       } catch (error) {
-        setErrorMessage(error.message || "Failed to load dashboard data.");
+        if (isMounted) {
+          setErrorMessage(error.message || "Failed to load dashboard data.");
+        }
       } finally {
-        setIsLoading(false);
+        if (showLoader && isMounted) {
+          setIsLoading(false);
+        }
       }
     }
 
-    loadDashboard();
+    async function startPolling() {
+      await loadDashboard(true);
+
+      async function poll() {
+        await loadDashboard(false);
+
+        if (!isMounted) {
+          return;
+        }
+
+        timeoutId = setTimeout(poll, 5000);
+      }
+
+      timeoutId = setTimeout(poll, 5000);
+    }
+
+    startPolling();
+
+    return () => {
+      isMounted = false;
+
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    };
   }, []);
 
   const trendChartData = trendSnapshot.chartPoints.map((point) => ({
@@ -195,6 +248,9 @@ function DashboardPage() {
               >
                 Open Trends
               </Link>
+            </div>
+            <div style={{ marginBottom: "8px", color: "#9fb0c3", fontSize: "12px" }}>
+              Last refresh: {lastRefreshAt || "-"}
             </div>
           </SectionCard>
         </section>

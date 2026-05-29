@@ -1,6 +1,8 @@
 using IndustrialMonitoring.StorageConsumer.Configurations;
 using IndustrialMonitoring.StorageConsumer.Services;
-using IndustrialMonitoring.StorageConsumer.Storage;
+using IndustrialMonitoring.StorageConsumer.Services.Interfaces;
+using IndustrialMonitoring.StorageConsumer.Storage.Implementations;
+using IndustrialMonitoring.StorageConsumer.Storage.Interfaces;
 
 var builder = Host.CreateApplicationBuilder(args);
 

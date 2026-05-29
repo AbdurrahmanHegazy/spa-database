@@ -1,7 +1,8 @@
 ﻿using System.Text.Json;
 using IndustrialMonitoring.Shared.Models;
 using IndustrialMonitoring.StorageConsumer.Configurations;
-using IndustrialMonitoring.StorageConsumer.Storage;
+using IndustrialMonitoring.StorageConsumer.Services.Interfaces;
+using IndustrialMonitoring.StorageConsumer.Storage.Interfaces;
 using Microsoft.Extensions.Options;
 using MQTTnet;
 
@@ -36,14 +37,41 @@ public class MqttSubscriberService : IMqttSubscriberService
             try
             {
                 string payload = e.ApplicationMessage.ConvertPayloadToString();
-                _logger.LogInformation("MQTT message received on topic {Topic}: {Payload}", e.ApplicationMessage.Topic, payload);
+
+                _logger.LogInformation(
+                    "MQTT message received on topic {Topic}: {Payload}",
+                    e.ApplicationMessage.Topic,
+                    payload);
 
                 var reading = JsonSerializer.Deserialize<TagReading>(payload);
 
                 if (reading is not null)
                 {
-                    await _readingRepository.SaveAsync(reading, cancellationToken);
-                    await _redisRepository.SaveLatestAsync(reading);
+                    if (string.Equals(reading.Source, "OPC UA Subscription", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await _redisRepository.SaveLatestAsync(reading);
+
+                        _logger.LogInformation(
+                            "Processed subscription reading -> Tag: {TagName}, Source: {Source}, SavedTo: RedisLatest",
+                            reading.TagName,
+                            reading.Source);
+                    }
+                    else if (string.Equals(reading.Source, "OPC UA Polling", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await _readingRepository.SaveAsync(reading, cancellationToken);
+
+                        _logger.LogInformation(
+                            "Processed polling reading -> Tag: {TagName}, Source: {Source}, SavedTo: Timescale",
+                            reading.TagName,
+                            reading.Source);
+                    }
+                    else
+                    {
+                        _logger.LogWarning(
+                            "Received reading with unknown source. Tag: {TagName}, Source: {Source}",
+                            reading.TagName,
+                            reading.Source);
+                    }
                 }
                 else
                 {
@@ -62,13 +90,21 @@ public class MqttSubscriberService : IMqttSubscriberService
             .Build();
 
         await client.ConnectAsync(options, cancellationToken);
-        _logger.LogInformation("Connected to MQTT broker at {Host}:{Port}", _mqttSettings.BrokerHost, _mqttSettings.BrokerPort);
+
+        _logger.LogInformation(
+            "Connected to MQTT broker at {Host}:{Port}",
+            _mqttSettings.BrokerHost,
+            _mqttSettings.BrokerPort);
 
         var subscribeOptions = factory.CreateSubscribeOptionsBuilder()
-            .WithTopicFilter(f => { f.WithTopic(_mqttSettings.Topic); })
+            .WithTopicFilter(f =>
+            {
+                f.WithTopic(_mqttSettings.Topic);
+            })
             .Build();
 
         await client.SubscribeAsync(subscribeOptions, cancellationToken);
+
         _logger.LogInformation("Subscribed to topic: {Topic}", _mqttSettings.Topic);
     }
 }

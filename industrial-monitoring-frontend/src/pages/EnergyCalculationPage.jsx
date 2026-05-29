@@ -24,6 +24,11 @@ function EnergyCalculationPage() {
     to: "",
   });
 
+  const [appliedFilters, setAppliedFilters] = useState({
+    tagId: "",
+    timeRange: "today",
+  });
+
   const [calculationResult, setCalculationResult] = useState({
     selectedTag: "",
     timeRange: "",
@@ -35,7 +40,7 @@ function EnergyCalculationPage() {
     lastSampleTime: null,
     lastSampleValue: null,
     totalEnergy: 0,
-    powerUnit: "kW",
+    powerUnit: "W",
     energyUnit: "kWh",
     warning: null,
   });
@@ -165,6 +170,7 @@ function EnergyCalculationPage() {
             timeRange: "custom",
           };
 
+    setAppliedFilters(requestFilters);
     await loadCalculation(requestFilters);
   }
 
@@ -208,10 +214,13 @@ function EnergyCalculationPage() {
             selectedTag: defaultTagNodeId,
           }));
 
-          await loadCalculation({
+          const defaultRequestFilters = {
             tagId: defaultTagNodeId,
             timeRange: "today",
-          });
+          };
+
+          setAppliedFilters(defaultRequestFilters);
+          await loadCalculation(defaultRequestFilters);
         } else {
           setIsLoading(false);
         }
@@ -225,6 +234,48 @@ function EnergyCalculationPage() {
 
     loadEnabledTags();
   }, []);
+
+  useEffect(() => {
+    if (!appliedFilters.tagId) {
+      return;
+    }
+
+    let isMounted = true;
+    let timeoutId;
+
+    async function poll() {
+      try {
+        const data = await getEnergyCalculation(appliedFilters);
+
+        if (!isMounted) {
+          return;
+        }
+
+        setCalculationResult(data);
+        setErrorMessage("");
+      } catch (error) {
+        if (!isMounted) {
+          return;
+        }
+
+        setErrorMessage(error.message || "Failed to auto-refresh energy calculation.");
+      } finally {
+        if (isMounted) {
+          timeoutId = setTimeout(poll, 5000);
+        }
+      }
+    }
+
+    timeoutId = setTimeout(poll, 5000);
+
+    return () => {
+      isMounted = false;
+
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    };
+  }, [appliedFilters]);
 
   const filteredEnabledTags = enabledTags.filter((tag) => {
     const search = tagSearch.trim().toLowerCase();
@@ -260,7 +311,7 @@ function EnergyCalculationPage() {
       value:
         calculationResult.firstSampleValue !== null &&
         calculationResult.firstSampleValue !== undefined
-          ? `${calculationResult.firstSampleValue} ${calculationResult.powerUnit ?? "kW"}`
+          ? `${calculationResult.firstSampleValue} ${calculationResult.powerUnit ?? "W"}`
           : "--",
       subtitle: calculationResult.firstSampleTime ?? "No data",
     },
@@ -269,7 +320,7 @@ function EnergyCalculationPage() {
       value:
         calculationResult.lastSampleValue !== null &&
         calculationResult.lastSampleValue !== undefined
-          ? `${calculationResult.lastSampleValue} ${calculationResult.powerUnit ?? "kW"}`
+          ? `${calculationResult.lastSampleValue} ${calculationResult.powerUnit ?? "W"}`
           : "--",
       subtitle: calculationResult.lastSampleTime ?? "No data",
     },
