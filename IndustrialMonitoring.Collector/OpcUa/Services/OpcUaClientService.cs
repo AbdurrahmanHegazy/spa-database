@@ -459,7 +459,7 @@ public class OpcUaClientService : IOpcUaClient
                     {
                         TagName = tagNodeId,
                         Value = value.Value?.ToString() ?? "null",
-                        Timestamp = NormalizeToUtc(value.SourceTimestamp, value.ServerTimestamp),
+                        Timestamp = DateTime.UtcNow,
                         Quality = StatusCode.IsGood(value.StatusCode)
                             ? "Good"
                             : value.StatusCode.ToString(),
@@ -1008,7 +1008,8 @@ public class OpcUaClientService : IOpcUaClient
             return rawTimestamp.ToUniversalTime();
         }
 
-        return DateTime.SpecifyKind(rawTimestamp, DateTimeKind.Utc);
+        var assumedLocal = DateTime.SpecifyKind(rawTimestamp, DateTimeKind.Local);
+        return assumedLocal.ToUniversalTime();
     }
 
     private string ClassifyNodeKind(string displayName, string? browseName, string? nodeClass, int depth)

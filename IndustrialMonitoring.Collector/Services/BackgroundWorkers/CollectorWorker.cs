@@ -56,7 +56,9 @@ public class CollectorWorker : BackgroundService
 
                     if (!isHealthy)
                     {
-                        _logger.LogWarning("OPC UA health check failed in worker loop. Reconnect will be attempted.");
+                        _logger.LogWarning(
+                            "OPC UA health check failed in worker loop. Reconnect will be attempted.");
+
                         await _opcUaClient.ConnectAsync(stoppingToken);
                     }
 
@@ -71,15 +73,24 @@ public class CollectorWorker : BackgroundService
                     var tagsToAdd = enabledSet.Except(subscribedSet).ToList();
                     var tagsToRemove = subscribedSet.Except(enabledSet).ToList();
 
-                    if (tagsToAdd.Count > 0 || tagsToRemove.Count > 0)
-                    {
-                        _logger.LogInformation(
-                            "Subscription reconciliation -> Enabled: {EnabledCount}, Subscribed: {SubscribedCount}, ToAdd: {ToAddCount}, ToRemove: {ToRemoveCount}",
-                            enabledSet.Count,
-                            subscribedSet.Count,
-                            tagsToAdd.Count,
-                            tagsToRemove.Count);
-                    }
+                    _logger.LogInformation(
+                        "Subscription cycle snapshot -> Enabled: {EnabledCount}, Subscribed: {SubscribedCount}, ToAdd: {ToAddCount}, ToRemove: {ToRemoveCount}",
+                        enabledSet.Count,
+                        subscribedSet.Count,
+                        tagsToAdd.Count,
+                        tagsToRemove.Count);
+
+                    _logger.LogInformation(
+                        "Enabled tags -> {EnabledTags}",
+                        enabledSet.Count > 0
+                            ? string.Join(" | ", enabledSet)
+                            : "(none)");
+
+                    _logger.LogInformation(
+                        "Subscribed tags -> {SubscribedTags}",
+                        subscribedSet.Count > 0
+                            ? string.Join(" | ", subscribedSet)
+                            : "(none)");
 
                     foreach (var tagNodeId in tagsToAdd)
                     {
@@ -159,7 +170,9 @@ public class CollectorWorker : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error while stopping OPC UA subscriptions during worker shutdown.");
+                _logger.LogWarning(
+                    ex,
+                    "Error while stopping OPC UA subscriptions during worker shutdown.");
             }
 
             _logger.LogInformation("Dynamic subscription worker stopped.");

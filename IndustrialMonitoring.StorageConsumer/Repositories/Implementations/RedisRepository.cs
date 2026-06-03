@@ -1,22 +1,23 @@
 ﻿using System.Text.Json;
 using IndustrialMonitoring.Shared.Models;
-using IndustrialMonitoring.StorageConsumer.Configurations;
 using IndustrialMonitoring.StorageConsumer.Storage.Interfaces;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 
 namespace IndustrialMonitoring.StorageConsumer.Storage.Implementations;
 
 public class RedisRepository : IRedisRepository
 {
-    private readonly RedisSettings _redisSettings;
+    private readonly IConnectionMultiplexer _redisConnection;
+    private readonly IDatabase _redisDatabase;
     private readonly ILogger<RedisRepository> _logger;
+    private const string RedisKeyPrefix = "industrial:latest:";
 
     public RedisRepository(
-        IOptions<RedisSettings> redisOptions,
-        ILogger<RedisRepository> logger)
+    IConnectionMultiplexer redisConnection,
+    ILogger<RedisRepository> logger)
     {
-        _redisSettings = redisOptions.Value;
+        _redisConnection = redisConnection;
+        _redisDatabase = redisConnection.GetDatabase();
         _logger = logger;
     }
 
@@ -24,17 +25,23 @@ public class RedisRepository : IRedisRepository
     {
         try
         {
-            await using var connection = await ConnectionMultiplexer.ConnectAsync(_redisSettings.ConnectionString);
-            var db = connection.GetDatabase();
-
-            string key = $"{_redisSettings.KeyPrefix}{reading.TagName}";
+            string key = $"{RedisKeyPrefix}{reading.TagName}";
             string value = JsonSerializer.Serialize(reading);
 
-            await db.StringSetAsync(key, value);
+            await _redisDatabase.StringSetAsync(key, value);
+
+            _logger.LogInformation(
+                "Saved latest subscription reading to Redis. Key: {Key}, Tag: {TagName}, Timestamp: {Timestamp:O}",
+                key,
+                reading.TagName,
+                reading.Timestamp);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error while saving latest value to Redis.");
+            _logger.LogError(
+                ex,
+                "Error while saving latest value to Redis for tag {TagName}.",
+                reading.TagName);
         }
     }
 }

@@ -8,10 +8,12 @@ namespace IndustrialMonitoring.Api.Services.Implementations;
 
 public class MonitoringService : IMonitoringService
 {
+    private const string RedisKeyPrefix = "industrial:latest:";
+    private static readonly TimeSpan OfflineThreshold = TimeSpan.FromMinutes(5);
+
     private readonly IConnectionMultiplexer _redisConnection;
     private readonly IDatabase _redis;
     private readonly string _connectionString;
-    private const string RedisKeyPrefix = "industrial:latest:";
 
     public MonitoringService(IConnectionMultiplexer redis, IConfiguration configuration)
     {
@@ -27,13 +29,14 @@ public class MonitoringService : IMonitoringService
         var enabledNodeIds = GetEnabledTagNodeIdsFromDatabase();
         var latestReadings = GetLatestReadingsFromRedis(enabledNodeIds);
 
-        var healthySignals = latestReadings.Count(x =>
+        int healthySignalsCount = latestReadings.Count(x =>
             string.Equals(x.Quality, "Good", StringComparison.OrdinalIgnoreCase));
 
-        var warningSignals = latestReadings.Count(x =>
+        int warningSignalsCount = latestReadings.Count(x =>
             !string.Equals(x.Quality, "Good", StringComparison.OrdinalIgnoreCase));
 
-        var offlineDevices = latestReadings.Count(x => GetStatus(x) == "offline");
+        int offlineTagsCount = latestReadings.Count(x =>
+            string.Equals(GetStatus(x), "offline", StringComparison.OrdinalIgnoreCase));
 
         return new MonitoringResponse
         {
@@ -48,23 +51,22 @@ public class MonitoringService : IMonitoringService
                 new()
                 {
                     Title = "Healthy Signals",
-                    Value = healthySignals.ToString(),
+                    Value = healthySignalsCount.ToString(),
                     Subtitle = "Good quality enabled values"
                 },
                 new()
                 {
                     Title = "Warning Signals",
-                    Value = warningSignals.ToString(),
+                    Value = warningSignalsCount.ToString(),
                     Subtitle = "Enabled tags needing attention"
                 },
                 new()
                 {
                     Title = "Offline Tags",
-                    Value = offlineDevices.ToString(),
+                    Value = offlineTagsCount.ToString(),
                     Subtitle = "Enabled tags with no recent updates"
                 }
             },
-
             LiveTags = latestReadings
                 .OrderBy(x => x.TagName)
                 .Select(x => new LiveTagDto
@@ -96,12 +98,12 @@ public class MonitoringService : IMonitoringService
             WHERE t.is_enabled = TRUE;
             """;
 
-        using var cmd = new NpgsqlCommand(sql, connection);
-        using var reader = cmd.ExecuteReader();
+        using var command = new NpgsqlCommand(sql, connection);
+        using var reader = command.ExecuteReader();
 
         while (reader.Read())
         {
-            var nodeId = reader.GetString(reader.GetOrdinal("node_id"));
+            string nodeId = reader.GetString(reader.GetOrdinal("node_id"));
             results.Add(nodeId);
         }
 
@@ -118,6 +120,7 @@ public class MonitoringService : IMonitoringService
         }
 
         var endpoints = _redisConnection.GetEndPoints();
+
         if (endpoints.Length == 0)
         {
             return results;
@@ -127,16 +130,16 @@ public class MonitoringService : IMonitoringService
 
         foreach (var key in server.Keys(pattern: $"{RedisKeyPrefix}*"))
         {
-            var rawValue = _redis.StringGet(key);
+            RedisValue rawValue = _redis.StringGet(key);
 
             if (rawValue.IsNullOrEmpty)
             {
                 continue;
             }
 
-            var json = rawValue.ToString();
+            string json = rawValue.ToString();
 
-            if (json.StartsWith("\""))
+            if (json.StartsWith("\"", StringComparison.Ordinal))
             {
                 json = JsonSerializer.Deserialize<string>(json) ?? json;
             }
@@ -157,9 +160,12 @@ public class MonitoringService : IMonitoringService
             {
                 continue;
             }
+            Console.WriteLine(
+    $"[MonitoringService] Redis reading matched -> Tag: {reading.TagName}, Value: {reading.Value}, Timestamp: {reading.Timestamp}, Source: {reading.Source}");
 
             results.Add(reading);
         }
+        Console.WriteLine($"[MonitoringService] Total matched Redis readings: {results.Count}");
 
         return results;
     }
@@ -185,6 +191,7 @@ public class MonitoringService : IMonitoringService
         }
 
         var dotParts = tagName.Split('.', StringSplitOptions.RemoveEmptyEntries);
+
         if (dotParts.Length > 0)
         {
             return dotParts[0];
@@ -213,20 +220,20 @@ public class MonitoringService : IMonitoringService
     private static List<string> GetQuotedParts(string text)
     {
         var parts = new List<string>();
-        var start = -1;
+        int startIndex = -1;
 
         for (int i = 0; i < text.Length; i++)
         {
             if (text[i] == '"')
             {
-                if (start == -1)
+                if (startIndex == -1)
                 {
-                    start = i + 1;
+                    startIndex = i + 1;
                 }
                 else
                 {
-                    parts.Add(text[start..i]);
-                    start = -1;
+                    parts.Add(text[startIndex..i]);
+                    startIndex = -1;
                 }
             }
         }
@@ -236,12 +243,12 @@ public class MonitoringService : IMonitoringService
 
     private static string FormatFreshness(string timestampText)
     {
-        if (!DateTime.TryParse(timestampText, out var timestamp))
+        if (!TryParseTimestampUtc(timestampText, out DateTime timestampUtc))
         {
             return "--";
         }
 
-        var age = DateTime.UtcNow - timestamp.ToUniversalTime();
+        TimeSpan age = DateTime.UtcNow - timestampUtc;
 
         if (age.TotalSeconds < 60)
         {
@@ -263,19 +270,26 @@ public class MonitoringService : IMonitoringService
             return "warning";
         }
 
-        if (!DateTime.TryParse(reading.Timestamp, out var timestamp))
+        if (!TryParseTimestampUtc(reading.Timestamp, out DateTime timestampUtc))
         {
             return "offline";
         }
 
-        var age = DateTime.UtcNow - timestamp.ToUniversalTime();
+        TimeSpan age = DateTime.UtcNow - timestampUtc;
 
-        if (age.TotalSeconds > 5000)
+        return age > OfflineThreshold ? "offline" : "online";
+    }
+
+    private static bool TryParseTimestampUtc(string timestampText, out DateTime timestampUtc)
+    {
+        if (!DateTime.TryParse(timestampText, out DateTime parsedTimestamp))
         {
-            return "offline";
+            timestampUtc = default;
+            return false;
         }
 
-        return "online";
+        timestampUtc = parsedTimestamp.ToUniversalTime();
+        return true;
     }
 
     private class TagRedisReading
