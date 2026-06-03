@@ -1,4 +1,4 @@
-﻿using IndustrialMonitoring.Api.Models.DTO; 
+﻿using IndustrialMonitoring.Api.Models.Auth;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 

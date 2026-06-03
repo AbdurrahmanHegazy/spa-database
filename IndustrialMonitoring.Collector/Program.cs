@@ -1,6 +1,10 @@
 using IndustrialMonitoring.Collector.Configurations;
-using IndustrialMonitoring.Collector.OpcUa;
-using IndustrialMonitoring.Collector.Services;
+using IndustrialMonitoring.Collector.OpcUa.Interfaces;
+using IndustrialMonitoring.Collector.OpcUa.Services;
+using IndustrialMonitoring.Collector.Services.BackgroundWorkers;
+using IndustrialMonitoring.Collector.Services.Interfaces;
+using IndustrialMonitoring.Collector.Services.Messaging;
+using IndustrialMonitoring.Collector.Services.Providers;
 using IndustrialMonitoring.Collector.Storage;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -17,6 +21,7 @@ builder.Services.AddSingleton<IMqttPublisherService, MqttPublisherService>();
 
 builder.Services.AddHostedService<OpcUaDiscoveryWorker>();
 builder.Services.AddHostedService<CollectorWorker>();
+builder.Services.AddHostedService<EnabledTagsPollingWorker>();
 builder.Services.AddSingleton<OpcUaHierarchyPersistenceService>();
 
 

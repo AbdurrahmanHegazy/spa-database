@@ -7,6 +7,8 @@ import PageStateWrapper from "../components/ui/PageStateWrapper";
 import { getMonitoringData } from "../services/monitoringService";
 
 function MonitoringPage() {
+    
+
     const [monitoringData, setMonitoringData] = useState({
         summary: [],
         liveTags: [],
@@ -15,21 +17,42 @@ function MonitoringPage() {
     const [errorMessage, setErrorMessage] = useState("");
 
     useEffect(() => {
-        async function loadMonitoring() {
+        let isMounted = true;
+
+        async function loadMonitoring(showLoader = false) {
             try {
-                setIsLoading(true);
+                if (showLoader) {
+                    setIsLoading(true);
+                }
+
                 setErrorMessage("");
 
                 const data = await getMonitoringData();
-                setMonitoringData(data);
+
+                if (isMounted) {
+                    setMonitoringData(data);
+                }
             } catch (error) {
-                setErrorMessage(error.message || "Failed to load monitoring data.");
+                if (isMounted) {
+                    setErrorMessage(error.message || "Failed to load monitoring data.");
+                }
             } finally {
-                setIsLoading(false);
+                if (isMounted && showLoader) {
+                    setIsLoading(false);
+                }
             }
         }
 
-        loadMonitoring();
+        loadMonitoring(true);
+
+        const intervalId = setInterval(() => {
+            loadMonitoring(false);
+        }, 5000);
+
+        return () => {
+            isMounted = false;
+            clearInterval(intervalId);
+        };
     }, []);
 
     return (

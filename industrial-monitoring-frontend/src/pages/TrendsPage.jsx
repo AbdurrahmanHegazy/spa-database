@@ -40,6 +40,11 @@ function TrendsPage() {
     to: "",
   });
 
+  const [appliedFilters, setAppliedFilters] = useState({
+    tagId: "",
+    timeRange: "last-1h",
+  });
+
   const [enabledTags, setEnabledTags] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isTagsLoading, setIsTagsLoading] = useState(false);
@@ -151,6 +156,7 @@ function TrendsPage() {
       filterMode === "preset" ? filters.timeRange : "last-24h"
     );
 
+    setAppliedFilters(requestFilters);
     await loadTrends(requestFilters);
   }
 
@@ -194,10 +200,13 @@ function TrendsPage() {
             selectedTag: defaultTagNodeId,
           }));
 
-          await loadTrends({
+          const defaultRequestFilters = {
             tagId: defaultTagNodeId,
             timeRange: "last-1h",
-          });
+          };
+
+          setAppliedFilters(defaultRequestFilters);
+          await loadTrends(defaultRequestFilters);
         } else {
           setIsLoading(false);
         }
@@ -211,6 +220,48 @@ function TrendsPage() {
 
     loadEnabledTags();
   }, []);
+
+  useEffect(() => {
+    if (!appliedFilters.tagId) {
+      return;
+    }
+
+    let isMounted = true;
+    let timeoutId;
+
+    async function poll() {
+      try {
+        const data = await getTrendsData(appliedFilters);
+
+        if (!isMounted) {
+          return;
+        }
+
+        setTrendsData(data);
+        setErrorMessage("");
+      } catch (error) {
+        if (!isMounted) {
+          return;
+        }
+
+        setErrorMessage(error.message || "Failed to auto-refresh trends data.");
+      } finally {
+        if (isMounted) {
+          timeoutId = setTimeout(poll, 5000);
+        }
+      }
+    }
+
+    timeoutId = setTimeout(poll, 5000);
+
+    return () => {
+      isMounted = false;
+
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    };
+  }, [appliedFilters]);
 
   const filteredEnabledTags = enabledTags.filter((tag) => {
     const search = tagSearch.trim().toLowerCase();

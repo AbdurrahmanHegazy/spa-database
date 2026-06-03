@@ -1,4 +1,4 @@
-﻿using IndustrialMonitoring.Api.Services;
+﻿using IndustrialMonitoring.Api.Services.Interfaces;
 using Microsoft.AspNetCore.Mvc;
 
 namespace IndustrialMonitoring.Api.Controllers;

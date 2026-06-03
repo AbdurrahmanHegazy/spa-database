@@ -92,4 +92,4 @@ export async function updateTagsEnabledStateBySection(sectionId, isEnabled) {
 
 export async function getEnabledOpcUaTags() {
   return apiGet("/opcua/enabled-tags");
-}SVGAElement
+}

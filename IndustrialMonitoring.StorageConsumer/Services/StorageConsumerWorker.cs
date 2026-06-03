@@ -1,4 +1,4 @@
-using IndustrialMonitoring.StorageConsumer.Services;
+using IndustrialMonitoring.StorageConsumer.Services.Interfaces;
 
 namespace IndustrialMonitoring.StorageConsumer.Services;
 
