@@ -65,7 +65,8 @@ public class OpcUaClientService : IOpcUaClient
             rootDiscoveredNode,
             currentDepth: 0,
             maxDepth: 4,
-            cancellationToken);
+            cancellationToken,
+            new HashSet<string>(StringComparer.Ordinal));
 
         project.Nodes.Add(rootDiscoveredNode);
 
@@ -752,41 +753,119 @@ public class OpcUaClientService : IOpcUaClient
     }
 
     private async Task DiscoverChildrenRecursiveAsync(
-        Session session,
-        NodeId parentNodeId,
-        DiscoveredOpcUaNode parentNode,
-        int currentDepth,
-        int maxDepth,
-        CancellationToken cancellationToken)
+     Session session,
+     NodeId parentNodeId,
+     DiscoveredOpcUaNode parentNode,
+     int currentDepth,
+     int maxDepth,
+     CancellationToken cancellationToken,
+     HashSet<string>? visitedNodeIds = null)
     {
-        if (currentDepth >= maxDepth)
+        visitedNodeIds ??= new HashSet<string>(StringComparer.Ordinal);
+
+        var parentNodeKey = parentNodeId.ToString();
+
+        if (!visitedNodeIds.Add(parentNodeKey))
         {
+            _logger.LogWarning(
+                "Skipping already visited node {NodeId} at depth {Depth}.",
+                parentNodeKey,
+                currentDepth);
+
             return;
         }
 
-        var references = BrowseNode(session, parentNodeId);
-
-        foreach (var reference in references)
+        if (currentDepth >= maxDepth)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogInformation(
+                "Max depth reached for node {NodeId} at depth {Depth}.",
+                parentNodeKey,
+                currentDepth);
 
-            var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
+            return;
+        }
 
-            if (childNodeId is null)
+        try
+        {
+            _logger.LogInformation(
+                "Browsing children for node {NodeId} at depth {Depth}.",
+                parentNodeKey,
+                currentDepth);
+
+            var references = BrowseNode(session, parentNodeId);
+
+            _logger.LogInformation(
+                "Browse returned {Count} references for node {NodeId} at depth {Depth}.",
+                references.Count,
+                parentNodeKey,
+                currentDepth);
+
+            foreach (var reference in references)
             {
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var childNodeId = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
+
+                if (childNodeId is null)
+                {
+                    _logger.LogWarning(
+                        "Skipping child with null NodeId under parent {ParentNodeId}.",
+                        parentNodeKey);
+
+                    continue;
+                }
+
+                var childNodeKey = childNodeId.ToString();
+
+                _logger.LogInformation(
+                    "Building discovered node for child {ChildNodeId} under parent {ParentNodeId} at depth {Depth}.",
+                    childNodeKey,
+                    parentNodeKey,
+                    currentDepth + 1);
+
+                DiscoveredOpcUaNode child;
+
+                try
+                {
+                    child = BuildDiscoveredNode(session, childNodeId, currentDepth + 1);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(
+                        ex,
+                        "BuildDiscoveredNode failed for child {ChildNodeId} under parent {ParentNodeId}.",
+                        childNodeKey,
+                        parentNodeKey);
+
+                    continue;
+                }
+
+                parentNode.Children.Add(child);
+
+                await DiscoverChildrenRecursiveAsync(
+                    session,
+                    childNodeId,
+                    child,
+                    currentDepth + 1,
+                    maxDepth,
+                    cancellationToken,
+                    visitedNodeIds);
             }
 
-            var child = BuildDiscoveredNode(session, childNodeId, currentDepth + 1);
-            parentNode.Children.Add(child);
+            _logger.LogInformation(
+                "Completed browsing children for node {NodeId} at depth {Depth}.",
+                parentNodeKey,
+                currentDepth);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "DiscoverChildrenRecursiveAsync failed for node {NodeId} at depth {Depth}.",
+                parentNodeKey,
+                currentDepth);
 
-            await DiscoverChildrenRecursiveAsync(
-                session,
-                childNodeId,
-                child,
-                currentDepth + 1,
-                maxDepth,
-                cancellationToken);
+            throw;
         }
     }
 
@@ -1055,11 +1134,6 @@ public class OpcUaClientService : IOpcUaClient
             return false;
         }
 
-        if (depth == 1 && nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            return true;
-        }
-
-        return false;
+        return nodeClass?.Equals("Object", StringComparison.OrdinalIgnoreCase) == true;
     }
 }

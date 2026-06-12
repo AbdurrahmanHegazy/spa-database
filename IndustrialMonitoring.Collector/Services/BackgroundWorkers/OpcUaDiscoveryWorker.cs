@@ -85,41 +85,90 @@ public class OpcUaDiscoveryWorker : BackgroundService
         _collectorSettings = collectorOptions.Value;
     }
 
+    //protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    //{
+    //    if (!_collectorSettings.RunDiscoveryOnStartup)
+    //    {
+    //        _logger.LogInformation("Discovery worker disabled by configuration.");
+    //        return;
+    //    }
+
+    //    _logger.LogInformation("Discovery worker started.");
+
+    //    await _opcUaClient.ConnectAsync(stoppingToken);
+
+    //    var project = await _opcUaClient.DiscoverProjectAsync(
+    //        "ns=3;s=DataBlocksGlobal",
+    //        stoppingToken);
+
+    //    if (project is null)
+    //    {
+    //        _logger.LogWarning("Project discovery returned null.");
+    //        return;
+    //    }
+    //    await _hierarchyPersistenceService.SaveProjectAsync(project, stoppingToken);
+
+    //    _logger.LogInformation(
+    //        "Discovered project. Endpoint: {EndpointUrl}, RootNodeId: {RootNodeId}, RootNodesCount: {Count}",
+    //        project.EndpointUrl,
+    //        project.RootNodeId,
+    //        project.Nodes.Count);
+
+    //    foreach (var rootNode in project.Nodes)
+    //    {
+    //        LogNodeRecursive(rootNode, 0);
+    //    }
+
+    //    _logger.LogInformation("Discovery worker completed.");
+    //}
+
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!_collectorSettings.RunDiscoveryOnStartup)
         {
-            _logger.LogInformation("Discovery worker disabled by configuration.");
+            _logger.LogInformation("OPC UA discovery on startup is disabled.");
             return;
         }
 
         _logger.LogInformation("Discovery worker started.");
 
-        await _opcUaClient.ConnectAsync(stoppingToken);
-
-        var project = await _opcUaClient.DiscoverProjectAsync(
-            "ns=3;s=DataBlocksGlobal",
-            stoppingToken);
-
-        if (project is null)
+        try
         {
-            _logger.LogWarning("Project discovery returned null.");
-            return;
+            await _opcUaClient.ConnectAsync(stoppingToken);
+            _logger.LogInformation("OPC UA connect completed inside discovery worker.");
+
+            var rootNodeId = "ns=3;s=DataBlocksGlobal";
+            _logger.LogInformation("Starting project discovery from root node: {RootNodeId}", rootNodeId);
+
+            var project = await _opcUaClient.DiscoverProjectAsync(rootNodeId, stoppingToken);
+
+            if (project is null)
+            {
+                _logger.LogWarning("DiscoverProjectAsync returned null.");
+                return;
+            }
+
+            _logger.LogInformation(
+                "Project discovered. Name: {ProjectName}, RootNodeId: {RootNodeId}, RootNodesCount: {Count}",
+                project.Name,
+                project.RootNodeId,
+                project.Nodes.Count);
+
+            if (project.Nodes.Count == 0)
+            {
+                _logger.LogWarning("Discovered project contains zero root nodes.");
+                return;
+            }
+
+            await _hierarchyPersistenceService.SaveProjectAsync(project, stoppingToken);
+
+            _logger.LogInformation("SaveProjectAsync completed successfully.");
         }
-        await _hierarchyPersistenceService.SaveProjectAsync(project, stoppingToken);
-
-        _logger.LogInformation(
-            "Discovered project. Endpoint: {EndpointUrl}, RootNodeId: {RootNodeId}, RootNodesCount: {Count}",
-            project.EndpointUrl,
-            project.RootNodeId,
-            project.Nodes.Count);
-
-        foreach (var rootNode in project.Nodes)
+        catch (Exception ex)
         {
-            LogNodeRecursive(rootNode, 0);
+            _logger.LogError(ex, "Discovery worker failed.");
         }
-
-        _logger.LogInformation("Discovery worker completed.");
     }
 
     private void LogNodeRecursive(DiscoveredOpcUaNode node, int level)

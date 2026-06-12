@@ -47,6 +47,11 @@ public class MqttSubscriberService : IMqttSubscriberService
 
                 if (reading is not null)
                 {
+                    _logger.LogInformation(
+                        "Deserialized reading -> Tag: {TagName}, Source raw value: '{Source}'",
+                        reading.TagName,
+                        reading.Source);
+
                     if (string.Equals(reading.Source, "OPC UA Subscription", StringComparison.OrdinalIgnoreCase))
                     {
                         await _redisRepository.SaveLatestAsync(reading);
@@ -58,6 +63,11 @@ public class MqttSubscriberService : IMqttSubscriberService
                     }
                     else if (string.Equals(reading.Source, "OPC UA Polling", StringComparison.OrdinalIgnoreCase))
                     {
+                        _logger.LogInformation(
+                            "About to save polling reading to Timescale -> Tag: {TagName}, Source: {Source}",
+                            reading.TagName,
+                            reading.Source);
+
                         await _readingRepository.SaveAsync(reading, cancellationToken);
 
                         _logger.LogInformation(

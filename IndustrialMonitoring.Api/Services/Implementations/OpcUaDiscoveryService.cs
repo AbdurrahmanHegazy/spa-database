@@ -78,10 +78,9 @@ public class OpcUaDiscoveryService : IOpcUaDiscoveryService
             n.display_name,
             n.node_id
         FROM public.opcua_nodes n
-        WHERE n.depth = 1
-          AND n.node_class = 'Object'
+        WHERE n.node_class = 'Object'
           AND n.is_selectable = TRUE
-        ORDER BY n.display_name;
+        ORDER BY n.depth, n.display_name;
         """;
 
         var discoveredSections = new List<(string DisplayName, string NodeId)>();
